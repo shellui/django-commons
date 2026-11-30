@@ -168,7 +168,8 @@ def verify_admin_id_token(token: str, *, config: dict, nonce: str, now: int | No
         raise refused
     if moment - auth_time > MAX_AUTH_AGE_SECONDS or auth_time - moment > AUTH_TIME_SKEW_SECONDS:
         raise refused
-    if isinstance(claims.get('aud'), list) and claims.get('azp') != config['client_id']:
+    # OpenID Connect Core 3.1.3.7: a list aud needs azp, and a present azp must be this client.
+    if (isinstance(claims.get('aud'), list) or 'azp' in claims) and claims.get('azp') != config['client_id']:
         raise refused
     amr = claims.get('amr')
     if not isinstance(amr, list) or not SECOND_FACTOR_AMR.intersection(v for v in amr if isinstance(v, str)):

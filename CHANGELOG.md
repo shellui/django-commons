@@ -23,6 +23,12 @@ Breaking changes bump the major version (minor while below 1.0.0), so services c
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
+## [Unreleased]
+
+### 🛠 Improvements
+
+- `admin_sso` checks `azp` against the client ID whenever the `id_token` carries it, also with a single string `aud`. A test covers that a pinned `ADMIN_SSO_JWKS` never fetches keys.
+
 ## [0.10.0] - 2026-11-30
 
 ### ✨ Feature
