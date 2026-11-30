@@ -1,0 +1,14 @@
+{% extends "admin/login.html" %}
+{% load i18n shellui_admin_sso %}
+{% block content %}
+{% shellui_admin_sso_url next as sso_url %}
+{% if sso_url %}
+{% include "shellui_admin_sso/connect.html" %}
+<details{% if form.errors %} open{% endif %}>
+  <summary>{% translate "Sign in with a username and password" %}</summary>
+  {{ block.super }}
+</details>
+{% else %}
+{{ block.super }}
+{% endif %}
+{% endblock %}
