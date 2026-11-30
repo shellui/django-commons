@@ -1,0 +1,228 @@
+"""Authorization code flow with S256 PKCE, state and nonce against Shellui identity."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import time
+import urllib.error
+import urllib.request
+from urllib.parse import urlencode
+
+import jwt
+from django.conf import settings
+from django.contrib import messages
+from django.contrib.auth import get_user_model, login
+from django.db import transaction
+from django.http import Http404, HttpResponseRedirect
+from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_GET
+
+from shellui_django.admin_sso.conf import SECOND_FACTOR_AMR, admin_sso_config
+from shellui_django.admin_sso.models import AdminSsoLink
+from shellui_django.mcp.identity_jwks import (
+    IDENTITY_RS256_LEEWAY_SECONDS,
+    IdentityJwksError,
+    _jwks_opener,
+    get_jwks_document,
+    identity_jwks_url_for_issuer,
+    resolve_verification_key,
+)
+
+SESSION_KEY = 'shellui_admin_sso_pending'
+FLOW_MAX_AGE_SECONDS = 600
+# The identity sign-in must be this recent. Identity asks for the password and code every time.
+MAX_AUTH_AGE_SECONDS = 600
+_TIMEOUT_SECONDS = 10
+_MODEL_BACKEND = 'django.contrib.auth.backends.ModelBackend'
+
+
+class AdminSsoError(Exception):
+    pass
+
+
+@never_cache
+@require_GET
+def start(request):
+    config = admin_sso_config()
+    if not config:
+        raise Http404()
+    verifier = secrets.token_urlsafe(48)
+    pending = {
+        'state': secrets.token_urlsafe(32),
+        'nonce': secrets.token_urlsafe(32),
+        'verifier': verifier,
+        'next': _safe_next(request, request.GET.get('next')),
+        'created': int(time.time()),
+    }
+    request.session[SESSION_KEY] = pending
+    query = urlencode(
+        {
+            'response_type': 'code',
+            'client_id': config['client_id'],
+            'redirect_uri': _redirect_uri(request, config),
+            'scope': 'openid email profile',
+            'state': pending['state'],
+            'nonce': pending['nonce'],
+            'code_challenge': _s256(verifier),
+            'code_challenge_method': 'S256',
+            'prompt': 'login',
+        }
+    )
+    return HttpResponseRedirect(f"{config['issuer']}/oauth/authorize?{query}")
+
+
+@never_cache
+@require_GET
+def callback(request):
+    config = admin_sso_config()
+    if not config:
+        raise Http404()
+    pending = request.session.pop(SESSION_KEY, None)
+    try:
+        claims = _verified_claims(request, config, pending)
+        user = _admin_user(config['issuer'], claims)
+    except AdminSsoError as exc:
+        messages.error(request, str(exc))
+        return HttpResponseRedirect(reverse('admin:login'))
+    login(request, user, backend=_backend())
+    request.session['shellui_admin_sso'] = {'iss': config['issuer'], 'sub': claims['sub'], 'amr': claims['amr']}
+    return HttpResponseRedirect(pending.get('next') or reverse('admin:index'))
+
+
+def _verified_claims(request, config: dict, pending) -> dict:
+    if not isinstance(pending, dict) or int(time.time()) - int(pending.get('created') or 0) > FLOW_MAX_AGE_SECONDS:
+        raise AdminSsoError('The Shellui sign-in expired. Try again.')
+    state = request.GET.get('state') or ''
+    if not hmac.compare_digest(state.encode(), str(pending.get('state') or '').encode()):
+        raise AdminSsoError('The Shellui sign-in could not be checked. Try again.')
+    if request.GET.get('error'):
+        raise AdminSsoError('Shellui sign-in was refused or cancelled.')
+    code = request.GET.get('code') or ''
+    if not code:
+        raise AdminSsoError('Shellui sign-in returned no code.')
+    id_token = _exchange_code(config, code, _redirect_uri(request, config), pending['verifier'])
+    return verify_admin_id_token(id_token, config=config, nonce=pending['nonce'])
+
+
+def _exchange_code(config: dict, code: str, redirect_uri: str, verifier: str) -> str:
+    body = urlencode(
+        {
+            'grant_type': 'authorization_code',
+            'code': code,
+            'redirect_uri': redirect_uri,
+            'client_id': config['client_id'],
+            'client_secret': config['client_secret'],
+            'code_verifier': verifier,
+        }
+    ).encode()
+    request = urllib.request.Request(
+        f"{config['issuer']}/oauth/token",
+        data=body,
+        headers={'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json'},
+        method='POST',
+    )
+    try:
+        with _jwks_opener().open(request, timeout=_TIMEOUT_SECONDS) as response:
+            payload = json.loads(response.read(64 * 1024).decode('utf-8'))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise AdminSsoError('Shellui sign-in could not be completed.') from exc
+    token = payload.get('id_token') if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not token:
+        raise AdminSsoError('Shellui sign-in could not be completed.')
+    return token
+
+
+def verify_admin_id_token(token: str, *, config: dict, nonce: str, now: int | None = None) -> dict:
+    """Check signature, issuer, audience, nonce, a recent sign-in, a second factor and the staff claim."""
+    refused = AdminSsoError('Shellui sign-in could not be verified.')
+    try:
+        if jwt.get_unverified_header(token).get('alg') != 'RS256':
+            raise refused
+        document = get_jwks_document(
+            jwks=config.get('jwks'),
+            jwks_url=None if config.get('jwks') else identity_jwks_url_for_issuer(config['issuer']),
+        )
+        claims = jwt.decode(
+            token,
+            key=resolve_verification_key(token, document),
+            algorithms=['RS256'],
+            audience=config['client_id'],
+            issuer=config['issuer'],
+            leeway=IDENTITY_RS256_LEEWAY_SECONDS,
+            options={'require': ['exp', 'iat', 'sub', 'nonce', 'auth_time', 'amr']},
+        )
+    except (jwt.PyJWTError, IdentityJwksError) as exc:
+        raise refused from exc
+    if not hmac.compare_digest(str(claims.get('nonce')).encode(), nonce.encode()):
+        raise refused
+    auth_time = claims.get('auth_time')
+    moment = int(time.time()) if now is None else now
+    if not isinstance(auth_time, int) or isinstance(auth_time, bool) or moment - auth_time > MAX_AUTH_AGE_SECONDS:
+        raise refused
+    amr = claims.get('amr')
+    if not isinstance(amr, list) or not SECOND_FACTOR_AMR.intersection(v for v in amr if isinstance(v, str)):
+        raise AdminSsoError('Shellui sign-in did not use an authenticator code.')
+    if not isinstance(claims.get('sub'), str) or not claims['sub']:
+        raise refused
+    if claims.get('is_staff') is not True and claims.get('is_superuser') is not True:
+        raise AdminSsoError('This Shellui account is not staff.')
+    return claims
+
+
+@transaction.atomic
+def _admin_user(issuer: str, claims: dict):
+    """Find the local user by issuer and subject, or create one. Staff flags follow identity."""
+    User = get_user_model()
+    link = AdminSsoLink.objects.select_for_update().filter(issuer=issuer, subject=claims['sub']).first()
+    if link is None:
+        user = User(**{User.USERNAME_FIELD: _free_username(User, claims)})
+        user.set_unusable_password()
+        user.save()
+        AdminSsoLink.objects.create(user=user, issuer=issuer, subject=claims['sub'])
+    else:
+        user = link.user
+        if not user.is_active:
+            raise AdminSsoError('This account is turned off on this service.')
+    email = claims.get('email')
+    if isinstance(email, str) and hasattr(user, 'email'):
+        user.email = email[:254]
+    user.is_staff = True
+    user.is_superuser = claims.get('is_superuser') is True
+    user.save()
+    return user
+
+
+def _free_username(User, claims: dict) -> str:
+    field = User._meta.get_field(User.USERNAME_FIELD)
+    email = claims.get('email')
+    if isinstance(email, str) and 0 < len(email) <= (field.max_length or 150):
+        if not User._default_manager.filter(**{f'{User.USERNAME_FIELD}__iexact': email}).exists():
+            return email
+    return f"shellui-{claims['sub']}"[: field.max_length or 150]
+
+
+def _backend() -> str:
+    backends = list(getattr(settings, 'AUTHENTICATION_BACKENDS', [_MODEL_BACKEND]))
+    return _MODEL_BACKEND if _MODEL_BACKEND in backends else backends[0]
+
+
+def _redirect_uri(request, config: dict) -> str:
+    return config.get('redirect_uri') or request.build_absolute_uri(reverse('shellui_admin_sso:callback'))
+
+
+def _safe_next(request, value) -> str:
+    target = str(value or '')
+    if target and url_has_allowed_host_and_scheme(target, {request.get_host()}, require_https=request.is_secure()):
+        return target
+    return ''
+
+
+def _s256(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode('ascii')).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b'=').decode('ascii')

@@ -23,6 +23,17 @@ Breaking changes bump the major version (minor while below 1.0.0), so services c
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
+## [0.10.0] - 2026-11-30
+
+### ✨ Feature
+
+- `shellui_django.admin_sso` adds **Connect with Shellui** to the Django admin sign-in page, with the password form folded below it. It runs the authorization code flow with S256 PKCE, `state` and `nonce` against Shellui identity (`https://id.shellui.com` by default) and verifies the RS256 `id_token` with the issuer JWKS. It refuses a token without `otp` in `amr`, without `is_staff` or `is_superuser`, or with an `auth_time` older than 10 minutes. Users are matched by issuer and subject, staff flags follow identity on every sign-in, and a local account with the same email is never taken over. Configured with `ADMIN_SSO_*` variables, off without a client ID. See [docs/admin-sso.md](docs/admin-sso.md).
+
+### 🏗 Chore
+
+- `shellui_django.admin_sso` ships one migration, `0001_initial`, which creates the `AdminSsoLink` table. It is the first model in this package and only installs with the opt-in app.
+- `shellui_django.__version__` reads 0.10.0. It had stayed at 0.7.1.
+
 ## [0.9.0] - 2026-11-28
 
 ### ✨ Feature

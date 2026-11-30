@@ -1,0 +1,256 @@
+"""Admin sign-in with a Shellui identity staff account."""
+
+from __future__ import annotations
+
+import time
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+import jwt
+import pytest
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ImproperlyConfigured
+from django.test import Client, TestCase, override_settings
+
+from shellui_django.admin_sso import admin_sso_from_env
+from shellui_django.admin_sso.models import AdminSsoLink
+from shellui_django.admin_sso.views import SESSION_KEY, AdminSsoError, verify_admin_id_token
+from shellui_django.mcp.tests.rs256_helpers import generate_test_rsa_jwks
+
+ISSUER = 'https://id.example.com'
+CLIENT_ID = 'saas-admin'
+JWKS, PRIVATE_PEM, KID = generate_test_rsa_jwks()
+OTHER_JWKS, OTHER_PEM, OTHER_KID = generate_test_rsa_jwks()
+CONFIG = {
+    'enabled': True,
+    'issuer': ISSUER,
+    'client_id': CLIENT_ID,
+    'client_secret': 'test-client-secret',
+    'jwks': JWKS,
+    'redirect_uri': '',
+}
+MIDDLEWARE = [
+    'django.contrib.sessions.middleware.SessionMiddleware',
+    'django.middleware.csrf.CsrfViewMiddleware',
+    'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'django.contrib.messages.middleware.MessageMiddleware',
+]
+
+
+def sign(nonce='nonce', *, pem=PRIVATE_PEM, kid=KID, **overrides):
+    now = int(time.time())
+    claims = {
+        'iss': ISSUER,
+        'aud': CLIENT_ID,
+        'sub': '42',
+        'iat': now,
+        'exp': now + 300,
+        'auth_time': now,
+        'nonce': nonce,
+        'email': 'ops@example.com',
+        'amr': ['pwd', 'otp'],
+        'is_staff': True,
+        'is_superuser': False,
+    }
+    claims.update(overrides)
+    claims = {key: value for key, value in claims.items() if value is not None}
+    return jwt.encode(claims, pem, algorithm='RS256', headers={'kid': kid})
+
+
+def test_env_off_without_client_id():
+    assert admin_sso_from_env({}) == {'enabled': False}
+
+
+def test_env_defaults_to_global_identity():
+    config = admin_sso_from_env({'ADMIN_SSO_CLIENT_ID': 'x', 'ADMIN_SSO_CLIENT_SECRET': 's'})
+    assert config['issuer'] == 'https://id.shellui.com'
+    assert config['jwks'] is None
+
+
+@pytest.mark.parametrize(
+    'env',
+    [
+        {'ADMIN_SSO_CLIENT_ID': 'x'},
+        {'ADMIN_SSO_CLIENT_ID': 'x', 'ADMIN_SSO_CLIENT_SECRET': 's', 'ADMIN_SSO_ISSUER': 'http://id.example.com'},
+        {'ADMIN_SSO_CLIENT_ID': 'x', 'ADMIN_SSO_CLIENT_SECRET': 's', 'ADMIN_SSO_JWKS': '{"keys": []}'},
+        {'ADMIN_SSO_CLIENT_ID': 'x', 'ADMIN_SSO_CLIENT_SECRET': 's', 'ADMIN_SSO_JWKS': 'nope'},
+    ],
+)
+def test_env_refuses_bad_config(env):
+    with pytest.raises(ImproperlyConfigured):
+        admin_sso_from_env(env)
+
+
+def test_env_allows_http_only_in_debug():
+    env = {'ADMIN_SSO_CLIENT_ID': 'x', 'ADMIN_SSO_CLIENT_SECRET': 's', 'ADMIN_SSO_ISSUER': 'http://localhost:8000'}
+    assert admin_sso_from_env(env, debug=True)['issuer'] == 'http://localhost:8000'
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'message'),
+    [
+        ({'amr': ['pwd']}, 'authenticator code'),
+        ({'amr': None}, 'verified'),
+        ({'is_staff': False}, 'not staff'),
+        ({'is_staff': 'true'}, 'not staff'),
+        ({'aud': 'email-admin'}, 'verified'),
+        ({'iss': 'https://other.example.com'}, 'verified'),
+        ({'auth_time': int(time.time()) - 3600}, 'verified'),
+        ({'nonce': 'other'}, 'verified'),
+    ],
+)
+def test_token_checks_fail_closed(overrides, message):
+    token = sign(**{'nonce': 'nonce', **overrides})
+    with pytest.raises(AdminSsoError, match=message):
+        verify_admin_id_token(token, config=CONFIG, nonce='nonce')
+
+
+def test_token_signed_by_another_key_is_refused():
+    with pytest.raises(AdminSsoError):
+        verify_admin_id_token(sign(pem=OTHER_PEM, kid=OTHER_KID), config=CONFIG, nonce='nonce')
+
+
+def test_hs256_token_is_refused():
+    token = jwt.encode({'sub': '42'}, 'shared-secret-for-test-only-0123456789', algorithm='HS256')
+    with pytest.raises(AdminSsoError):
+        verify_admin_id_token(token, config=CONFIG, nonce='nonce')
+
+
+def test_superuser_alone_is_enough():
+    claims = verify_admin_id_token(sign(is_staff=False, is_superuser=True), config=CONFIG, nonce='nonce')
+    assert claims['is_superuser'] is True
+
+
+@override_settings(ROOT_URLCONF='shellui_django.admin_sso.tests.urls', MIDDLEWARE=MIDDLEWARE, SHELLUI_ADMIN_SSO=CONFIG)
+class AdminSsoFlowTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+
+    def _start(self, next_url='/admin/auth/'):
+        response = self.client.get('/admin/sso/start/', {'next': next_url})
+        assert response.status_code == 302
+        return response
+
+    def _finish(self, **overrides):
+        pending = self.client.session[SESSION_KEY]
+        token = sign(pending['nonce'], **overrides)
+        with mock.patch('shellui_django.admin_sso.views._exchange_code', return_value=token) as exchange:
+            response = self.client.get('/admin/sso/callback/', {'code': 'abc', 'state': pending['state']})
+        return response, exchange
+
+    def test_start_redirects_to_identity_with_pkce_state_and_nonce(self):
+        response = self._start()
+        target = urlsplit(response['Location'])
+        query = parse_qs(target.query)
+        assert f'{target.scheme}://{target.netloc}{target.path}' == f'{ISSUER}/oauth/authorize'
+        pending = self.client.session[SESSION_KEY]
+        assert query['client_id'] == [CLIENT_ID]
+        assert query['redirect_uri'] == ['http://testserver/admin/sso/callback/']
+        assert query['state'] == [pending['state']]
+        assert query['nonce'] == [pending['nonce']]
+        assert query['code_challenge_method'] == ['S256']
+        assert query['prompt'] == ['login']
+        assert pending['verifier'] not in response['Location']
+
+    def test_start_drops_an_off_site_next(self):
+        self._start('https://evil.example/')
+        assert self.client.session[SESSION_KEY]['next'] == ''
+
+    def test_callback_creates_a_linked_staff_user_and_signs_in(self):
+        self._start()
+        response, exchange = self._finish()
+        assert response.status_code == 302
+        assert response['Location'] == '/admin/auth/'
+        assert exchange.call_args.args[1:3] == ('abc', 'http://testserver/admin/sso/callback/')
+        user = AdminSsoLink.objects.get(issuer=ISSUER, subject='42').user
+        assert (user.username, user.is_staff, user.is_superuser, user.has_usable_password()) == (
+            'ops@example.com',
+            True,
+            False,
+            False,
+        )
+        assert int(self.client.session['_auth_user_id']) == user.pk
+        assert SESSION_KEY not in self.client.session
+
+    def test_next_sign_in_matches_by_subject_and_follows_identity_flags(self):
+        self._start()
+        self._finish(is_superuser=True)
+        self._start()
+        self._finish(email='renamed@example.com', is_superuser=False)
+        user = AdminSsoLink.objects.get(subject='42').user
+        assert AdminSsoLink.objects.count() == 1
+        assert (user.email, user.is_superuser) == ('renamed@example.com', False)
+
+    def test_a_local_account_with_the_same_email_is_not_taken_over(self):
+        local = get_user_model().objects.create_superuser('ops@example.com', 'ops@example.com', 'pw-for-test-only')
+        self._start()
+        self._finish()
+        linked = AdminSsoLink.objects.get(subject='42').user
+        assert linked.pk != local.pk
+        assert linked.username == 'shellui-42'
+
+    def test_a_locally_turned_off_user_stays_out(self):
+        self._start()
+        self._finish()
+        get_user_model().objects.filter(username='ops@example.com').update(is_active=False)
+        self.client.logout()
+        self._start()
+        response, _ = self._finish()
+        assert response['Location'] == '/admin/login/'
+        assert '_auth_user_id' not in self.client.session
+
+    def test_wrong_state_is_refused_before_the_code_is_used(self):
+        self._start()
+        with mock.patch('shellui_django.admin_sso.views._exchange_code') as exchange:
+            response = self.client.get('/admin/sso/callback/', {'code': 'abc', 'state': 'forged'})
+        assert response['Location'] == '/admin/login/'
+        exchange.assert_not_called()
+
+    def test_callback_without_a_started_flow_is_refused(self):
+        response = self.client.get('/admin/sso/callback/', {'code': 'abc', 'state': 'x'})
+        assert response['Location'] == '/admin/login/'
+
+    def test_identity_error_is_refused(self):
+        self._start()
+        state = self.client.session[SESSION_KEY]['state']
+        response = self.client.get('/admin/sso/callback/', {'error': 'access_denied', 'state': state})
+        assert response['Location'] == '/admin/login/'
+
+    def test_missing_second_factor_creates_nothing(self):
+        self._start()
+        response, _ = self._finish(amr=['pwd'])
+        assert response['Location'] == '/admin/login/'
+        assert not AdminSsoLink.objects.exists()
+        page = self.client.get('/admin/login/')
+        assert 'authenticator code' in page.content.decode()
+
+    def test_login_page_offers_shellui_first(self):
+        body = self.client.get('/admin/login/', {'next': '/admin/'}).content.decode()
+        assert 'Connect with Shellui' in body
+        assert '/admin/sso/start/?next=%2Fadmin%2F' in body
+        assert body.index('Connect with Shellui') < body.index('id="login-form"')
+        assert '<details' in body
+
+    @override_settings(SHELLUI_ADMIN_SSO={'enabled': False})
+    def test_off_keeps_the_password_form_only(self):
+        body = self.client.get('/admin/login/').content.decode()
+        assert 'Connect with Shellui' not in body
+        assert '<details' not in body
+        assert self.client.get('/admin/sso/start/').status_code == 404
+        assert self.client.get('/admin/sso/callback/').status_code == 404
+
+
+def test_exchange_posts_the_code_with_the_verifier():
+    from shellui_django.admin_sso import views
+
+    response = mock.MagicMock()
+    response.__enter__.return_value.read.return_value = b'{"id_token": "tok"}'
+    opener = mock.MagicMock()
+    opener.open.return_value = response
+    with mock.patch.object(views, '_jwks_opener', return_value=opener):
+        assert views._exchange_code(CONFIG, 'abc', 'https://svc/cb', 'ver') == 'tok'
+    sent = opener.open.call_args.args[0]
+    assert sent.full_url == f'{ISSUER}/oauth/token'
+    body = parse_qs(sent.data.decode())
+    assert body['code_verifier'] == ['ver']
+    assert body['grant_type'] == ['authorization_code']

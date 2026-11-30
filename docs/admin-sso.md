@@ -1,0 +1,72 @@
+# Admin sign-in with Shellui
+
+`shellui_django.admin_sso` adds **Connect with Shellui** to the Django admin sign-in page. Staff sign in with their Shellui identity account, its password and its authenticator code. The username and password form stays below it for accounts made with `createsuperuser`.
+
+It needs the `[mcp]` extra (PyJWT and cryptography).
+
+## How it works
+
+1. `/admin/login/` shows **Connect with Shellui** first. The password form is folded under **Sign in with a username and password**.
+2. The button opens `/admin/sso/start/`, which sends the browser to `{issuer}/oauth/authorize` with the authorization code flow, S256 PKCE, a random `state` and `nonce`, and `prompt=login`. The verifier, state and nonce stay in the service session.
+3. Identity asks for the email, password and authenticator code of a staff account. Accounts that are not staff, or have no authenticator, get no code.
+4. `/admin/sso/callback/` checks `state`, redeems the code at `{issuer}/oauth/token` with the client secret and the PKCE verifier, and verifies the `id_token`:
+   - RS256 signature against the issuer JWKS (`ADMIN_SSO_JWKS` when pinned, otherwise `{issuer}/.well-known/jwks.json`);
+   - `iss`, `aud` (the client ID), `exp`, and the `nonce` of this sign-in;
+   - `auth_time` less than 10 minutes old;
+   - `amr` contains `otp`;
+   - `is_staff` or `is_superuser` is JSON `true`.
+   Any failed check sends the browser back to the sign-in page with a message. Nothing is created.
+5. The local user is found by the identity issuer and subject (`AdminSsoLink`), never by email alone. A first sign-in creates a user with an unusable password, named after the email when that username is free, otherwise `shellui-<subject>`. An existing local account with the same email is left alone.
+6. Every sign-in sets `is_staff` to true and copies `is_superuser` and `email` from the token. A user turned off on the service (`is_active` false) stays out.
+
+Staff who are not superusers get the model permissions granted on the service. Identity groups are not mapped.
+
+## Set up a service
+
+```python
+# settings.py
+from shellui_django.admin_sso import admin_sso_from_env
+
+INSTALLED_APPS = [
+    'shellui_django.admin_sso',  # before django.contrib.admin, for the sign-in template
+    'django.contrib.admin',
+    # ...
+]
+SHELLUI_ADMIN_SSO = admin_sso_from_env(debug=DEBUG)
+```
+
+```python
+# urls.py, before the admin URLs
+path('admin/sso/', include('shellui_django.admin_sso.urls')),
+```
+
+Run `migrate` to create the `shellui_admin_sso_adminssolink` table. A service with its own `admin/login.html` includes `shellui_admin_sso/connect.html` itself, with `{% load shellui_admin_sso %}{% shellui_admin_sso_url next as sso_url %}`.
+
+## Environment
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ADMIN_SSO_CLIENT_ID` | empty | Client ID registered on identity. Empty turns the feature off |
+| `ADMIN_SSO_CLIENT_SECRET` | empty | Its secret. Required with a client ID |
+| `ADMIN_SSO_ISSUER` | `https://id.shellui.com` | Identity issuer. `https` only, `http` when `DEBUG=true` |
+| `ADMIN_SSO_JWKS` | empty | Pinned JWKS JSON. Empty fetches `{issuer}/.well-known/jwks.json` |
+| `ADMIN_SSO_REDIRECT_URI` | built from the request | The callback URL registered on identity, for example `https://saas.example.com/admin/sso/callback/` |
+
+## Register the client on identity
+
+Each service is its own client in identity's `OIDC_CLIENTS`, so a token for one admin is refused by another. Mark it with `"shellui_staff_admin": true`:
+
+```json
+{
+  "client_id": "saas-admin",
+  "client_secret": "replace-me",
+  "redirect_uris": ["https://saas.example.com/admin/sso/callback/"],
+  "shellui_staff_admin": true
+}
+```
+
+See identity's [instance roles](https://github.com/shellui/identity-service/blob/main/docs/instance-roles.md) for the identity side.
+
+## Passkeys
+
+The second factor is checked against `SECOND_FACTOR_AMR` in `shellui_django.admin_sso.conf`, `{'otp'}` today. Passkey sign-in on identity adds its own `amr` value there.

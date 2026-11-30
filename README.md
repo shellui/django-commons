@@ -11,7 +11,7 @@ Shared Django libraries for [Shellui](https://shellui.com) backend services: ide
 
 - Only code duplicated in two or more services belongs here.
 - Optional modules. Install what you need via extras (for example `[mcp]`).
-- No shared Django models or migrations for now.
+- Shared models and migrations only in opt-in apps, such as `shellui_django.admin_sso`.
 - [Semantic versioning](https://semver.org/). Services pin a compatible version range.
 
 ## Install
@@ -28,6 +28,7 @@ Requires Python 3.14+ (tested on 3.15), Django, and DRF. The `[mcp]` extra adds 
 
 | Module | Description |
 |--------|-------------|
+| [`shellui_django.admin_sso`](docs/admin-sso.md) | Connect with Shellui on the Django admin sign-in page, for identity staff with an authenticator code. |
 | [`shellui_django.mcp`](docs/mcp.md) | Turn a DRF OpenAPI schema into a secure multi-tenant MCP HTTP server. |
 | [`shellui_django.telemetry`](docs/telemetry.md) | Traces, metrics, and log correlation for Shellui services. |
 | `shellui_django.ui` | Shared card and error templates matching Shellui Identity. |
