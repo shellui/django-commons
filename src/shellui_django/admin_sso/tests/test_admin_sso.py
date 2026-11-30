@@ -101,6 +101,7 @@ def test_env_allows_http_only_in_debug():
         ({'auth_time': int(time.time()) + 3600}, 'verified'),
         ({'aud': [CLIENT_ID, 'email-admin']}, 'verified'),
         ({'aud': [CLIENT_ID, 'email-admin'], 'azp': 'email-admin'}, 'verified'),
+        ({'azp': 'email-admin'}, 'verified'),
     ],
 )
 def test_token_checks_fail_closed(overrides, message):
@@ -131,6 +132,18 @@ def test_unknown_kid_refetches_the_jwks_once():
         verify_admin_id_token(sign(), config=config, nonce='nonce')
     assert [c.kwargs.get('refresh', False) for c in fetch.call_args_list] == [False, True]
     assert fetch.call_args.kwargs['jwks_url'] == f'{ISSUER}/.well-known/jwks.json'
+
+
+def test_string_aud_with_its_own_azp_passes():
+    assert verify_admin_id_token(sign(azp=CLIENT_ID), config=CONFIG, nonce='nonce')['sub'] == '42'
+
+
+def test_pinned_jwks_never_fetches():
+    with mock.patch('shellui_django.mcp.identity_jwks._fetch_jwks_document') as fetch:
+        verify_admin_id_token(sign(), config=CONFIG, nonce='nonce')
+        with pytest.raises(AdminSsoError):
+            verify_admin_id_token(sign(pem=OTHER_PEM, kid=OTHER_KID), config=CONFIG, nonce='nonce')
+    fetch.assert_not_called()
 
 
 def test_known_kid_uses_the_cached_jwks():
