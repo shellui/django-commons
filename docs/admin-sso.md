@@ -10,16 +10,18 @@ It needs the `[mcp]` extra (PyJWT and cryptography).
 2. The button opens `/admin/sso/start/`, which sends the browser to `{issuer}/oauth/authorize` with the authorization code flow, S256 PKCE, a random `state` and `nonce`, and `prompt=login`. The verifier, state and nonce stay in the service session.
 3. Identity asks for the email, password and authenticator code of a staff account. Accounts that are not staff, or have no authenticator, get no code.
 4. `/admin/sso/callback/` checks `state`, redeems the code at `{issuer}/oauth/token` with the client secret and the PKCE verifier, and verifies the `id_token`:
-   - RS256 signature against the issuer JWKS (`ADMIN_SSO_JWKS` when pinned, otherwise `{issuer}/.well-known/jwks.json`);
+   - RS256 signature against the issuer JWKS (`ADMIN_SSO_JWKS` when pinned, otherwise `{issuer}/.well-known/jwks.json`, fetched again once for a `kid` it does not hold yet);
    - `iss`, `aud` (the client ID), `exp`, and the `nonce` of this sign-in;
-   - `auth_time` less than 10 minutes old;
+   - `auth_time` less than 10 minutes old and at most 60 s in the future;
+   - when `aud` is a list, `azp` is the client ID;
    - `amr` contains `otp`;
    - `is_staff` or `is_superuser` is JSON `true`.
    Any failed check sends the browser back to the sign-in page with a message. Nothing is created.
 5. The local user is found by the identity issuer and subject (`AdminSsoLink`), never by email alone. A first sign-in creates a user with an unusable password, named after the email when that username is free, otherwise `shellui-<subject>`. An existing local account with the same email is left alone.
 6. Every sign-in sets `is_staff` to true and copies `is_superuser` and `email` from the token. A user turned off on the service (`is_active` false) stays out.
+7. The admin session lasts 8 hours. Set `ADMIN_SSO_SESSION_AGE` in Django settings (seconds) to change it. Password sign-ins keep `SESSION_COOKIE_AGE`.
 
-Staff who are not superusers get the model permissions granted on the service. Identity groups are not mapped.
+An identity superuser is a superuser on every service that trusts this identity. Grant identity superuser only to people who should hold it everywhere. Staff who are not superusers get the model permissions granted on the service. Identity groups are not mapped.
 
 ## Set up a service
 
@@ -54,7 +56,7 @@ Run `migrate` to create the `shellui_admin_sso_adminssolink` table. A service wi
 | `ADMIN_SSO_CLIENT_SECRET` | empty | Its secret. Required with a client ID |
 | `ADMIN_SSO_ISSUER` | `https://id.shellui.com` | Identity issuer. `https` only, `http` when `DEBUG=true` |
 | `ADMIN_SSO_JWKS` | empty | Pinned JWKS JSON. Empty fetches `{issuer}/.well-known/jwks.json` |
-| `ADMIN_SSO_REDIRECT_URI` | built from the request | The callback URL registered on identity, for example `https://saas.example.com/admin/sso/callback/` |
+| `ADMIN_SSO_REDIRECT_URI` | built from the request | The callback URL registered on identity, for example `https://saas.example.com/admin/sso/callback/`. Set it in production, so the callback does not depend on the `Host` header or proxy settings |
 
 ## Register the client on identity
 

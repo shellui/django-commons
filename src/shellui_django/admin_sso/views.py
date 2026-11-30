@@ -16,7 +16,7 @@ import jwt
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model, login
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import Http404, HttpResponseRedirect
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -38,6 +38,10 @@ SESSION_KEY = 'shellui_admin_sso_pending'
 FLOW_MAX_AGE_SECONDS = 600
 # The identity sign-in must be this recent. Identity asks for the password and code every time.
 MAX_AUTH_AGE_SECONDS = 600
+# Clock skew allowed for an auth_time a little in the future.
+AUTH_TIME_SKEW_SECONDS = 60
+# Admin session length after a Shellui sign-in. Override with the ADMIN_SSO_SESSION_AGE setting.
+DEFAULT_SESSION_AGE_SECONDS = 8 * 3600
 _TIMEOUT_SECONDS = 10
 _MODEL_BACKEND = 'django.contrib.auth.backends.ModelBackend'
 
@@ -91,6 +95,7 @@ def callback(request):
         messages.error(request, str(exc))
         return HttpResponseRedirect(reverse('admin:login'))
     login(request, user, backend=_backend())
+    request.session.set_expiry(_session_age())
     request.session['shellui_admin_sso'] = {'iss': config['issuer'], 'sub': claims['sub'], 'amr': claims['amr']}
     return HttpResponseRedirect(pending.get('next') or reverse('admin:index'))
 
@@ -144,13 +149,9 @@ def verify_admin_id_token(token: str, *, config: dict, nonce: str, now: int | No
     try:
         if jwt.get_unverified_header(token).get('alg') != 'RS256':
             raise refused
-        document = get_jwks_document(
-            jwks=config.get('jwks'),
-            jwks_url=None if config.get('jwks') else identity_jwks_url_for_issuer(config['issuer']),
-        )
         claims = jwt.decode(
             token,
-            key=resolve_verification_key(token, document),
+            key=_verification_key(token, config),
             algorithms=['RS256'],
             audience=config['client_id'],
             issuer=config['issuer'],
@@ -163,7 +164,11 @@ def verify_admin_id_token(token: str, *, config: dict, nonce: str, now: int | No
         raise refused
     auth_time = claims.get('auth_time')
     moment = int(time.time()) if now is None else now
-    if not isinstance(auth_time, int) or isinstance(auth_time, bool) or moment - auth_time > MAX_AUTH_AGE_SECONDS:
+    if not isinstance(auth_time, int) or isinstance(auth_time, bool):
+        raise refused
+    if moment - auth_time > MAX_AUTH_AGE_SECONDS or auth_time - moment > AUTH_TIME_SKEW_SECONDS:
+        raise refused
+    if isinstance(claims.get('aud'), list) and claims.get('azp') != config['client_id']:
         raise refused
     amr = claims.get('amr')
     if not isinstance(amr, list) or not SECOND_FACTOR_AMR.intersection(v for v in amr if isinstance(v, str)):
@@ -175,8 +180,20 @@ def verify_admin_id_token(token: str, *, config: dict, nonce: str, now: int | No
     return claims
 
 
-@transaction.atomic
 def _admin_user(issuer: str, claims: dict):
+    """Find or create the linked user. A parallel first sign-in that wins the insert is read back."""
+    try:
+        return _link_user(issuer, claims)
+    except IntegrityError:
+        pass
+    try:
+        return _link_user(issuer, claims)
+    except IntegrityError as exc:
+        raise AdminSsoError('Shellui sign-in could not be completed. Try again.') from exc
+
+
+@transaction.atomic
+def _link_user(issuer: str, claims: dict):
     """Find the local user by issuer and subject, or create one. Staff flags follow identity."""
     User = get_user_model()
     link = AdminSsoLink.objects.select_for_update().filter(issuer=issuer, subject=claims['sub']).first()
@@ -196,6 +213,24 @@ def _admin_user(issuer: str, claims: dict):
     user.is_superuser = claims.get('is_superuser') is True
     user.save()
     return user
+
+
+def _verification_key(token: str, config: dict):
+    if config.get('jwks'):
+        return resolve_verification_key(token, get_jwks_document(jwks=config['jwks']))
+    url = identity_jwks_url_for_issuer(config['issuer'])
+    document = get_jwks_document(jwks_url=url)
+    kid = jwt.get_unverified_header(token).get('kid')
+    if kid and not any(isinstance(key, dict) and key.get('kid') == kid for key in document.get('keys') or []):
+        # A key newer than the cached copy. The token came from the token endpoint, so one refetch is cheap.
+        document = get_jwks_document(jwks_url=url, refresh=True)
+    return resolve_verification_key(token, document)
+
+
+def _session_age() -> int:
+    value = getattr(settings, 'ADMIN_SSO_SESSION_AGE', DEFAULT_SESSION_AGE_SECONDS)
+    valid = isinstance(value, int) and not isinstance(value, bool) and value > 0
+    return value if valid else DEFAULT_SESSION_AGE_SECONDS
 
 
 def _free_username(User, claims: dict) -> str:

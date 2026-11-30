@@ -10,6 +10,7 @@ import jwt
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
+from django.db import IntegrityError
 from django.test import Client, TestCase, override_settings
 
 from shellui_django.admin_sso import admin_sso_from_env
@@ -97,6 +98,9 @@ def test_env_allows_http_only_in_debug():
         ({'iss': 'https://other.example.com'}, 'verified'),
         ({'auth_time': int(time.time()) - 3600}, 'verified'),
         ({'nonce': 'other'}, 'verified'),
+        ({'auth_time': int(time.time()) + 3600}, 'verified'),
+        ({'aud': [CLIENT_ID, 'email-admin']}, 'verified'),
+        ({'aud': [CLIENT_ID, 'email-admin'], 'azp': 'email-admin'}, 'verified'),
     ],
 )
 def test_token_checks_fail_closed(overrides, message):
@@ -114,6 +118,26 @@ def test_hs256_token_is_refused():
     token = jwt.encode({'sub': '42'}, 'shared-secret-for-test-only-0123456789', algorithm='HS256')
     with pytest.raises(AdminSsoError):
         verify_admin_id_token(token, config=CONFIG, nonce='nonce')
+
+
+def test_small_clock_skew_and_a_list_audience_with_azp_pass():
+    token = sign(auth_time=int(time.time()) + 30, aud=[CLIENT_ID, 'other'], azp=CLIENT_ID)
+    assert verify_admin_id_token(token, config=CONFIG, nonce='nonce')['sub'] == '42'
+
+
+def test_unknown_kid_refetches_the_jwks_once():
+    config = {**CONFIG, 'jwks': None}
+    with mock.patch('shellui_django.admin_sso.views.get_jwks_document', side_effect=[OTHER_JWKS, JWKS]) as fetch:
+        verify_admin_id_token(sign(), config=config, nonce='nonce')
+    assert [c.kwargs.get('refresh', False) for c in fetch.call_args_list] == [False, True]
+    assert fetch.call_args.kwargs['jwks_url'] == f'{ISSUER}/.well-known/jwks.json'
+
+
+def test_known_kid_uses_the_cached_jwks():
+    config = {**CONFIG, 'jwks': None}
+    with mock.patch('shellui_django.admin_sso.views.get_jwks_document', return_value=JWKS) as fetch:
+        verify_admin_id_token(sign(), config=config, nonce='nonce')
+    assert fetch.call_count == 1
 
 
 def test_superuser_alone_is_enough():
@@ -171,6 +195,43 @@ class AdminSsoFlowTests(TestCase):
         )
         assert int(self.client.session['_auth_user_id']) == user.pk
         assert SESSION_KEY not in self.client.session
+
+    def test_admin_session_is_short(self):
+        self._start()
+        self._finish()
+        assert self.client.session.get_expiry_age() == 8 * 3600
+
+    @override_settings(ADMIN_SSO_SESSION_AGE=900)
+    def test_admin_session_age_is_configurable(self):
+        self._start()
+        self._finish()
+        assert self.client.session.get_expiry_age() == 900
+
+    def test_a_parallel_first_sign_in_reads_back_the_winner(self):
+        from shellui_django.admin_sso import views
+
+        real = views._link_user
+        winner = {}
+
+        def link(issuer, claims):
+            if 'user' in winner:
+                return real(issuer, claims)
+            winner['user'] = real(issuer, claims)  # the other request commits first
+            raise IntegrityError('duplicate key')
+
+        self._start()
+        with mock.patch.object(views, '_link_user', side_effect=link):
+            response, _ = self._finish()
+        assert response.status_code == 302
+        assert AdminSsoLink.objects.count() == 1
+        assert int(self.client.session['_auth_user_id']) == winner['user'].pk
+
+    def test_a_repeated_insert_conflict_is_a_message_not_a_500(self):
+        self._start()
+        with mock.patch('shellui_django.admin_sso.views._link_user', side_effect=IntegrityError('duplicate key')):
+            response, _ = self._finish()
+        assert response['Location'] == '/admin/login/'
+        assert '_auth_user_id' not in self.client.session
 
     def test_next_sign_in_matches_by_subject_and_follows_identity_flags(self):
         self._start()

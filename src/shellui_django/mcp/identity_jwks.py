@@ -136,7 +136,14 @@ def _fetch_jwks_document(url: str, *, timeout: float) -> dict[str, Any]:
     return document
 
 
-def get_jwks_document(*, jwks_url: str | None = None, jwks: dict[str, Any] | None = None, timeout: float = _DEFAULT_JWKS_TIMEOUT_SECONDS) -> dict[str, Any]:
+def get_jwks_document(
+    *,
+    jwks_url: str | None = None,
+    jwks: dict[str, Any] | None = None,
+    timeout: float = _DEFAULT_JWKS_TIMEOUT_SECONDS,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Return the JWKS document. ``refresh`` skips the cache, for a ``kid`` it does not hold yet."""
     if jwks is not None:
         if not isinstance(jwks.get('keys'), list):
             raise IdentityJwksError('Inline JWKS document is invalid.')
@@ -146,7 +153,7 @@ def get_jwks_document(*, jwks_url: str | None = None, jwks: dict[str, Any] | Non
     now = time.monotonic()
     with _cache_lock:
         cached = _jwks_cache.get(jwks_url)
-        if cached and now - cached[0] < _CACHE_TTL_SECONDS:
+        if cached and not refresh and now - cached[0] < _CACHE_TTL_SECONDS:
             return cached[1]
     document = _fetch_jwks_document(jwks_url, timeout=timeout)
     with _cache_lock:
