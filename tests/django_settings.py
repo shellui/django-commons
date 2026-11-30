@@ -5,8 +5,12 @@ from datetime import timedelta
 SECRET_KEY = 'test-secret-key-not-for-production'
 DEBUG = True
 INSTALLED_APPS = [
+    'shellui_django.admin_sso',
+    'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
+    'django.contrib.sessions',
+    'django.contrib.messages',
     'rest_framework',
     'django.contrib.staticfiles',
     'shellui_django.ui',
@@ -40,6 +44,12 @@ TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
         'APP_DIRS': True,
-        'OPTIONS': {'context_processors': ['django.template.context_processors.request']},
+        'OPTIONS': {
+            'context_processors': [
+                'django.template.context_processors.request',
+                'django.contrib.auth.context_processors.auth',
+                'django.contrib.messages.context_processors.messages',
+            ]
+        },
     }
 ]
