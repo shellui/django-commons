@@ -36,9 +36,13 @@ SHELLUI_ADMIN_SSO = admin_sso_from_env(debug=DEBUG)
 ```
 
 ```python
-# urls.py, before the admin URLs
-path('admin/sso/', include('shellui_django.admin_sso.urls')),
+# urls.py: replaces path('admin/', admin.site.urls)
+from shellui_django.admin_sso.urls import admin_urlpatterns
+
+urlpatterns += admin_urlpatterns(admin.site)
 ```
+
+`admin_urlpatterns` puts `admin/sso/` in front of `admin/`, so the admin catch-all does not hide it.
 
 Run `migrate` to create the `shellui_admin_sso_adminssolink` table. A service with its own `admin/login.html` includes `shellui_admin_sso/connect.html` itself, with `{% load shellui_admin_sso %}{% shellui_admin_sso_url next as sso_url %}`.
 

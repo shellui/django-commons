@@ -1,7 +1,3 @@
-from django.contrib import admin
-from django.urls import include, path
+from shellui_django.admin_sso.urls import admin_urlpatterns
 
-urlpatterns = [
-    path('admin/sso/', include('shellui_django.admin_sso.urls')),
-    path('admin/', admin.site.urls),
-]
+urlpatterns = admin_urlpatterns()
