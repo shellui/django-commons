@@ -13,7 +13,7 @@ It needs the `[mcp]` extra (PyJWT and cryptography).
    - RS256 signature against the issuer JWKS (`ADMIN_SSO_JWKS` when pinned, otherwise `{issuer}/.well-known/jwks.json`, fetched again once for a `kid` it does not hold yet);
    - `iss`, `aud` (the client ID), `exp`, and the `nonce` of this sign-in;
    - `auth_time` less than 10 minutes old and at most 60 s in the future;
-   - when `aud` is a list, `azp` is the client ID;
+   - when `aud` is a list, `azp` is the client ID, and a present `azp` is always the client ID;
    - `amr` contains `otp`;
    - `is_staff` or `is_superuser` is JSON `true`.
    Any failed check sends the browser back to the sign-in page with a message. Nothing is created.
