@@ -305,6 +305,14 @@ class AdminSsoFlowTests(TestCase):
         assert body.index('Connect with Shellui') < body.index('id="login-form"')
         assert '<details' in body
 
+    def test_login_page_renders_the_shellui_mark(self):
+        body = self.client.get('/admin/login/').content.decode()
+        assert 'viewBox="291.78 199.02 493.40 681.33"' in body
+        assert 'aria-hidden="true"' in body
+        assert 'M509,202C493,202 478,207 461,221' in body
+        assert 'M599,419C586,422 575,431 562,444' in body
+        assert body.index('<svg') < body.index('Connect with Shellui')
+
     @override_settings(SHELLUI_ADMIN_SSO={'enabled': False})
     def test_off_keeps_the_password_form_only(self):
         body = self.client.get('/admin/login/').content.decode()
