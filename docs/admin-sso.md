@@ -1,12 +1,12 @@
 # Admin sign-in with Shellui
 
-`shellui_django.admin_sso` adds **Connect with Shellui** to the Django admin sign-in page. Staff sign in with their Shellui identity account, its password and its authenticator code. The username and password form stays below it for accounts made with `createsuperuser`.
+`shellui_django.admin_sso` adds **Connect with Shellui** to the Django admin sign-in page. The button shows the official Shellui S mark next to the label. Staff sign in with their Shellui identity account, its password and its authenticator code. The username and password form stays below it for accounts made with `createsuperuser`.
 
 It needs the `[mcp]` extra (PyJWT and cryptography).
 
 ## How it works
 
-1. `/admin/login/` shows **Connect with Shellui** first. The password form is folded under **Sign in with a username and password**.
+1. `/admin/login/` shows **Connect with Shellui** first, with the official S mark on the left of the button. The password form is folded under **Sign in with a username and password**.
 2. The button opens `/admin/sso/start/`, which sends the browser to `{issuer}/oauth/authorize` with the authorization code flow, S256 PKCE, a random `state` and `nonce`, and `prompt=login`. The verifier, state and nonce stay in the service session.
 3. Identity asks for the email, password and authenticator code of a staff account. Accounts that are not staff, or have no authenticator, get no code.
 4. `/admin/sso/callback/` checks `state`, redeems the code at `{issuer}/oauth/token` with the client secret and the PKCE verifier, and verifies the `id_token`:

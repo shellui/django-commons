@@ -23,6 +23,12 @@ Breaking changes bump the major version (minor while below 1.0.0), so services c
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
+## [0.10.2] - 2026-12-02
+
+### 🛠 Improvements
+
+- The admin **Connect with Shellui** button shows the official Shellui S mark to the left of the label, in the light and dark Django admin themes.
+
 ## [0.10.1] - 2026-12-01
 
 ### 🛠 Improvements

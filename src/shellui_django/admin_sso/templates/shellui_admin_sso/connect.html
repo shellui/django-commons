@@ -1,4 +1,82 @@
 {% load i18n %}
+<style>
+  .shellui-admin-sso { margin: 0 0 12px; }
+  .shellui-admin-sso-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0;
+    padding: 10px 16px;
+    border: 0;
+    border-radius: 6px;
+    background: #e3a512;
+    color: #1a1408;
+    font-weight: 600;
+    line-height: 1.2;
+    text-align: center;
+    text-decoration: none;
+    cursor: pointer;
+    box-shadow: none;
+  }
+  a.shellui-admin-sso-button:link,
+  a.shellui-admin-sso-button:visited,
+  a.shellui-admin-sso-button:hover,
+  a.shellui-admin-sso-button:active,
+  a.shellui-admin-sso-button:focus {
+    background: #e3a512;
+    color: #1a1408;
+    /* Beat Django admin's a:not(...) underline (specificity includes #header). */
+    text-decoration: none !important;
+  }
+  .shellui-admin-sso-button:hover { opacity: 0.9; }
+  .shellui-admin-sso-button:focus { outline: none; }
+  .shellui-admin-sso-button:focus-visible {
+    outline: 2px solid #e3a512;
+    outline-offset: 2px;
+  }
+  .shellui-admin-sso-button svg {
+    display: block;
+    flex: 0 0 auto;
+    width: 14.5px;
+    height: 20px;
+  }
+  html[data-theme="dark"] .shellui-admin-sso-button,
+  html[data-theme="dark"] .shellui-admin-sso-button:link,
+  html[data-theme="dark"] .shellui-admin-sso-button:visited,
+  html[data-theme="dark"] .shellui-admin-sso-button:hover,
+  html[data-theme="dark"] .shellui-admin-sso-button:active,
+  html[data-theme="dark"] .shellui-admin-sso-button:focus {
+    background: #e8b84a;
+    color: #1a1408;
+  }
+  html[data-theme="dark"] .shellui-admin-sso-button:focus-visible { outline-color: #e8b84a; }
+  @media (prefers-color-scheme: dark) {
+    html[data-theme="auto"] .shellui-admin-sso-button,
+    html[data-theme="auto"] .shellui-admin-sso-button:link,
+    html[data-theme="auto"] .shellui-admin-sso-button:visited,
+    html[data-theme="auto"] .shellui-admin-sso-button:hover,
+    html[data-theme="auto"] .shellui-admin-sso-button:active,
+    html[data-theme="auto"] .shellui-admin-sso-button:focus {
+      background: #e8b84a;
+      color: #1a1408;
+    }
+    html[data-theme="auto"] .shellui-admin-sso-button:focus-visible { outline-color: #e8b84a; }
+  }
+</style>
 <div class="submit-row shellui-admin-sso">
-  <a class="button default" style="display:block;text-align:center;padding:10px 15px;margin-bottom:12px;text-decoration:none" href="{{ sso_url }}">{% translate "Connect with Shellui" %}</a>
+  <a class="shellui-admin-sso-button" href="{{ sso_url }}">
+    {# Official Shellui S mark: website brand-assets/logo/shellui-mark-ink.svg #}
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="291.78 199.02 493.40 681.33" width="14.5" height="20" aria-hidden="true" focusable="false">
+      <g transform="matrix(1.28904,0,0,1.26641,-101.377,-56.7975)">
+        <path fill="#111827" fill-rule="nonzero" d="M509,202C493,202 478,207 461,221L338,340C316,361 305,382 305,407C305,433 315,458 333,480C350,500 373,516 393,517C397,518 401,517 405,513L656,263C670,249 677,238 678,226C679,216 676,209 671,205C667,203 662,202 654,202L509,202Z"/>
+      </g>
+      <g transform="matrix(1.28904,0,0,1.26641,-101.377,-56.7975)">
+        <path fill="#111827" fill-rule="nonzero" d="M599,419C586,422 575,431 562,444L320,695C312,703 308,711 310,720C312,732 320,739 331,740L482,740C500,740 513,736 526,725L646,607C670,584 683,559 687,531C690,506 684,480 672,460C661,439 645,425 628,420C618,417 608,417 599,419Z"/>
+      </g>
+    </svg>
+    {% translate "Connect with Shellui" %}
+  </a>
 </div>
