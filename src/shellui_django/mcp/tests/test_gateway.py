@@ -12,6 +12,7 @@ import jwt
 from django.core.cache import cache
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
+from shellui_django.mcp import post_downstream
 from shellui_django.mcp.gateway import AggregatingMcpServer, McpGatewayConfig, public_mcp_tools
 from shellui_django.mcp.tests.rs256_helpers import generate_test_rsa_jwks, sign_test_agent_access_token
 
@@ -377,6 +378,28 @@ class McpGatewayTests(SimpleTestCase):
         instructions = json.loads(response.content)['result']['instructions']
         self.assertIn('identity', instructions)
         self.assertIn('storage', instructions)
+
+
+class PostDownstreamTests(SimpleTestCase):
+    @patch('shellui_django.mcp.gateway.requests.post')
+    def test_cookie_headers_are_not_forwarded(self, post):
+        from unittest.mock import Mock
+
+        post.return_value = Mock(status_code=200)
+        post_downstream(
+            'https://storage.test/mcp',
+            {'jsonrpc': '2.0'},
+            'tok',
+            1.0,
+            headers={'Cookie': 'sid=abc', 'Set-Cookie': 'a=b', 'X-Request-Id': '1'},
+        )
+        sent = post.call_args.kwargs['headers']
+        names = {key.lower() for key in sent}
+        self.assertNotIn('cookie', names)
+        self.assertNotIn('set-cookie', names)
+        self.assertEqual(sent['Authorization'], 'Bearer tok')
+        self.assertEqual(sent['X-Request-Id'], '1')
+        self.assertFalse(post.call_args.kwargs['allow_redirects'])
 
 
 class GatewayHelperTests(SimpleTestCase):

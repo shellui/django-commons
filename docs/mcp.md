@@ -88,7 +88,7 @@ Behavior:
 
 Helpers exported for host wiring and tests: `McpGatewayConfig`, `AggregatingMcpServer`, `merge_tool_catalog`, `gateway_instructions`, `public_mcp_tools`, `scope_service_ids`, `service_allowed`, `post_downstream`.
 
-`post_downstream(url, payload, bearer_token, timeout, headers=None)` is the public POST used by `tools/list` and `tools/call`. It sends `Authorization: Bearer <token>` and does not follow redirects. A 3xx status raises `requests.RequestException` (the same class as a timeout). Extra `headers` are merged in, and cannot replace `Authorization`. ai-service `PrefixingMcpServer` should call this instead of `requests.post` for its downstream `tools/list` and `tools/call`.
+`post_downstream` is exported from `shellui_django.mcp`. `post_downstream(url, payload, bearer_token, timeout, headers=None)` is the POST used by `tools/list` and `tools/call`. It sends `Authorization: Bearer <token>` and does not follow redirects. A 3xx status raises `requests.RequestException` (the same class as a timeout). Extra `headers` are merged in. `Authorization`, `Cookie`, `Set-Cookie`, and `Proxy-Authorization` in that mapping are dropped. ai-service `PrefixingMcpServer` should call this instead of `requests.post` for its downstream `tools/list` and `tools/call`.
 
 ### Routing and path parameters
 

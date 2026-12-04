@@ -52,7 +52,8 @@ def post_downstream(
     """POST JSON to a downstream MCP URL and do not follow redirects.
 
     A 3xx status raises ``requests.RequestException``. ``headers`` are added
-    after the JSON headers. ``Authorization`` stays the bearer token.
+    after the JSON headers. ``Authorization``, ``Cookie``, ``Set-Cookie``, and
+    ``Proxy-Authorization`` in that mapping are dropped.
     ai-service ``PrefixingMcpServer`` should call this instead of ``requests.post``.
     """
     sent = {
@@ -61,7 +62,8 @@ def post_downstream(
         'Accept': 'application/json',
     }
     if headers:
-        sent.update({key: value for key, value in headers.items() if key.lower() != 'authorization'})
+        blocked = {'authorization', 'cookie', 'set-cookie', 'proxy-authorization'}
+        sent.update({key: value for key, value in headers.items() if key.lower() not in blocked})
     response = requests.post(
         url,
         json=payload,

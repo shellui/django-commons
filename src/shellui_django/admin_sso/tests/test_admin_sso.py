@@ -10,7 +10,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import jwt
 import pytest
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.models import Session
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError
 from django.test import Client, TestCase, override_settings
@@ -331,22 +333,68 @@ class AdminSsoFlowTests(TestCase):
         assert user.is_active is True
         self._assert_admin_request_is_anonymous_login()
 
-    def test_backchannel_logout_ends_admin_sessions(self):
-        self._start()
-        self._finish(is_superuser=True)
-        response = self.client.post('/admin/sso/backchannel/', {'logout_token': self._logout_token()})
-        assert response.status_code == 200
-        user = AdminSsoLink.objects.get(issuer=ISSUER, subject='42').user
-        assert (user.is_active, user.is_staff, user.is_superuser) == (False, False, False)
-        self._assert_admin_request_is_anonymous_login()
+    def _cookie(self):
+        return self.client.cookies[settings.SESSION_COOKIE_NAME].value
 
-    def test_any_backchannel_logout_ends_the_session(self):
+    def _assert_cookie_anonymous(self, session_key):
+        client = Client()
+        client.cookies[settings.SESSION_COOKIE_NAME] = session_key
+        assert client.get('/admin/').wsgi_request.user.is_anonymous
+
+    def test_logout_tokens_end_sessions_on_db_and_cache(self):
+        engines = (
+            ('db', 'django.contrib.sessions.backends.db', {}),
+            (
+                'cache',
+                'django.contrib.sessions.backends.cache',
+                {
+                    'CACHES': {
+                        'default': {
+                            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+                            'LOCATION': 'admin-sso-session-index',
+                        }
+                    }
+                },
+            ),
+        )
+        for label, engine, extra in engines:
+            with self.subTest(engine=label), override_settings(SESSION_ENGINE=engine, **extra):
+                self.client = Client()
+                self._start()
+                self._finish(is_superuser=True)
+                ordinary = self._cookie()
+                token = self._logout_token(event={}, jti=f'ordinary-{label}')
+                assert self.client.post('/admin/sso/backchannel/', {'logout_token': token}).status_code == 200
+                user = AdminSsoLink.objects.get(issuer=ISSUER, subject='42').user
+                assert (user.is_active, user.is_staff, user.is_superuser) == (True, True, True)
+                self._assert_cookie_anonymous(ordinary)
+                if label == 'db':
+                    assert not Session.objects.filter(session_key=ordinary).exists()
+
+                self._start()
+                self._finish(is_superuser=True)
+                revoked = self._cookie()
+                token = self._logout_token(jti=f'revoked-{label}')
+                assert self.client.post('/admin/sso/backchannel/', {'logout_token': token}).status_code == 200
+                user.refresh_from_db()
+                assert (user.is_active, user.is_staff, user.is_superuser) == (False, False, False)
+                user.is_active = True
+                user.is_staff = True
+                user.is_superuser = True
+                user.save(update_fields=['is_active', 'is_staff', 'is_superuser'])
+                self._assert_cookie_anonymous(revoked)
+                if label == 'db':
+                    assert not Session.objects.filter(session_key=revoked).exists()
+
+    def test_long_lived_logout_token_is_refused(self):
         self._start()
         self._finish(is_superuser=True)
-        token = self._logout_token(event={}, jti='logout-empty')
-        assert self.client.post('/admin/sso/backchannel/', {'logout_token': token}).status_code == 200
-        user = AdminSsoLink.objects.get(issuer=ISSUER, subject='42').user
-        assert user.is_active is False
+        now = int(time.time())
+        token = self._logout_token(jti='logout-long', iat=now, exp=now + 3600)
+        response = self.client.post('/admin/sso/backchannel/', {'logout_token': token})
+        assert response.status_code == 400
+        assert response.json()['error'] == 'invalid_token'
+        assert AdminSsoLink.objects.get(subject='42').user.is_active is True
 
     def test_backchannel_logout_rejects_a_bad_signature(self):
         self._start()

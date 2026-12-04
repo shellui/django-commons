@@ -10,6 +10,7 @@ import secrets
 import time
 import urllib.error
 import urllib.request
+from importlib import import_module
 from urllib.parse import urlencode
 
 import jwt
@@ -26,7 +27,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from shellui_django.admin_sso.conf import SECOND_FACTOR_AMR, admin_sso_config
-from shellui_django.admin_sso.models import AdminSsoLink
+from shellui_django.admin_sso.models import AdminSsoLink, AdminSsoSession
 from shellui_django.mcp.identity_jwks import (
     IDENTITY_RS256_LEEWAY_SECONDS,
     IdentityJwksError,
@@ -41,6 +42,9 @@ SESSION_KEY = 'shellui_admin_sso_pending'
 BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout'
 # Identity sets events[BACKCHANNEL_LOGOUT_EVENT].reason to this when staff is removed or the account is disabled.
 STAFF_REVOKED_REASON = 'staff_revoked'
+# Identity's logout token lives about 60 seconds. Refuse a longer one.
+_LOGOUT_TOKEN_MAX_AGE_SECONDS = 120
+_LOGOUT_TOKEN_MAX_LENGTH = 8192
 FLOW_MAX_AGE_SECONDS = 600
 # The identity sign-in must be this recent. Identity asks for the password and code every time.
 MAX_AUTH_AGE_SECONDS = 600
@@ -121,6 +125,7 @@ def callback(request):
     login(request, user, backend=_backend())
     request.session.set_expiry(_session_age())
     request.session['shellui_admin_sso'] = {'iss': config['issuer'], 'sub': claims['sub'], 'amr': claims['amr']}
+    _remember_admin_session(config['issuer'], claims['sub'], request.session.session_key)
     return HttpResponseRedirect(pending.get('next') or reverse('admin:index'))
 
 
@@ -232,27 +237,34 @@ def _token_error(exc: urllib.error.HTTPError) -> str:
 @never_cache
 @require_POST
 def backchannel(request):
-    """OIDC back-channel logout. Any verified token for a subject ends that admin SSO user."""
+    """OIDC back-channel logout.
+
+    Any verified token deletes the subject's stored admin sessions.
+    ``reason=staff_revoked`` also turns the linked user off.
+    """
     config = admin_sso_config()
     if not config:
         raise Http404()
     token = request.POST.get('logout_token') or ''
-    if not token:
+    if not token or len(token) > _LOGOUT_TOKEN_MAX_LENGTH:
         return JsonResponse({'error': 'invalid_request'}, status=400)
     try:
-        subject = verify_backchannel_logout(token, config=config)
+        subject, reason = verify_backchannel_logout(token, config=config)
     except AdminSsoError:
         return JsonResponse({'error': 'invalid_token'}, status=400)
-    revoke_admin_sso_access(config['issuer'], subject)
+    if reason == STAFF_REVOKED_REASON:
+        revoke_admin_sso_access(config['issuer'], subject)
+    else:
+        end_admin_sso_sessions(config['issuer'], subject)
     return HttpResponse(status=200)
 
 
-def verify_backchannel_logout(token: str, *, config: dict) -> str:
-    """Return the subject from a back-channel logout token.
+def verify_backchannel_logout(token: str, *, config: dict) -> tuple[str, str]:
+    """Return ``(subject, reason)`` from a back-channel logout token.
 
-    The token is the JWT identity already sends: ``iss``, ``sub``, ``aud`` (this client),
-    ``iat``, ``exp``, ``jti``, and ``events`` containing ``BACKCHANNEL_LOGOUT_EVENT``.
-    The event value is an object. ``reason`` may be ``staff_revoked`` or omitted.
+    The token is an RS256 JWT: ``iss``, ``sub``, ``aud`` (this client), ``iat``, ``exp``,
+    ``jti``, and ``events`` containing ``BACKCHANNEL_LOGOUT_EVENT`` as an object.
+    ``reason`` is ``staff_revoked`` or empty. ``exp - iat`` must be at most 120 seconds.
     A ``nonce`` is refused. ``sid`` is ignored.
     """
     refused = AdminSsoError('invalid_token')
@@ -279,22 +291,60 @@ def verify_backchannel_logout(token: str, *, config: dict) -> str:
     subject = claims.get('sub')
     jti = claims.get('jti')
     exp = claims.get('exp')
+    iat = claims.get('iat')
     if not isinstance(subject, str) or not subject or not isinstance(jti, str) or not jti:
         raise refused
-    if isinstance(exp, bool) or not isinstance(exp, int):
+    if isinstance(exp, bool) or not isinstance(exp, int) or isinstance(iat, bool) or not isinstance(iat, int):
+        raise refused
+    if exp - iat > _LOGOUT_TOKEN_MAX_AGE_SECONDS or exp < iat:
+        raise refused
+    reason = event.get('reason')
+    if reason is None:
+        reason = ''
+    elif not isinstance(reason, str):
         raise refused
     ttl = max(1, exp - int(time.time()))
     if not cache.add(f'shellui_admin_sso_logout:{jti}', 1, timeout=ttl):
         raise refused
-    return subject
+    return subject, reason
+
+
+def _remember_admin_session(issuer: str, subject: str, session_key: str | None) -> None:
+    if not session_key:
+        return
+    link = AdminSsoLink.objects.filter(issuer=issuer, subject=subject).only('id').first()
+    if link is None:
+        return
+    AdminSsoSession.objects.get_or_create(link=link, session_key=session_key)
+
+
+def _drop_admin_sessions(link: AdminSsoLink) -> None:
+    engine = import_module(settings.SESSION_ENGINE)
+    store = engine.SessionStore()
+    keys = list(link.sessions.values_list('session_key', flat=True))
+    for key in keys:
+        store.delete(key)
+    link.sessions.all().delete()
+
+
+def end_admin_sso_sessions(issuer: str, subject: str) -> bool:
+    """Delete stored Shellui admin sessions for this subject. The user row is unchanged."""
+    if not isinstance(issuer, str) or not isinstance(subject, str) or not issuer or not subject:
+        return False
+    with transaction.atomic():
+        link = AdminSsoLink.objects.select_for_update().filter(issuer=issuer, subject=subject).first()
+        if link is None:
+            return False
+        _drop_admin_sessions(link)
+    return True
 
 
 def revoke_admin_sso_access(issuer: str, subject: str) -> bool:
-    """Turn off the admin user linked to this Shellui account.
+    """Turn off the admin user linked to this Shellui account and delete those sessions.
 
-    A service calls this from identity logout or an operator action. The next
-    request on an existing admin session is anonymous. Returns False when no
-    link exists.
+    A service calls this when identity reports ``staff_revoked``, or from an operator
+    action. Stored Shellui admin sessions are deleted, so turning the row back on
+    does not revive them. Returns False when no link exists.
     """
     if not isinstance(issuer, str) or not isinstance(subject, str) or not issuer or not subject:
         return False
@@ -312,6 +362,7 @@ def revoke_admin_sso_access(issuer: str, subject: str) -> bool:
         user.is_staff = False
         user.is_superuser = False
         user.save(update_fields=['is_active', 'is_staff', 'is_superuser'])
+        _drop_admin_sessions(link)
     return True
 
 

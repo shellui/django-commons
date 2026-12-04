@@ -25,17 +25,19 @@ An identity superuser is a superuser on every service that trusts this identity.
 
 ## End a session
 
-`revoke_admin_sso_access(issuer, subject)` from `shellui_django.admin_sso` sets `is_active`, `is_staff`, and `is_superuser` to false on the linked user. A missing link returns false. Every existing admin session for that user is anonymous on the next request, because Django will not load an inactive user.
+`revoke_admin_sso_access(issuer, subject)` from `shellui_django.admin_sso` sets `is_active`, `is_staff`, and `is_superuser` to false on the linked user and deletes the Django sessions recorded for that Shellui sign-in. A missing link returns false. Turning the row back on does not revive those sessions. The person signs in again.
 
-That row stays inactive even if identity later makes the person staff again. The next Shellui sign-in does not turn it back on (`_link_user` keeps a user with `is_active` false out). A local operator sets `is_active` to true to allow sign-in again.
+That row stays inactive even if identity later makes the person staff again. The next Shellui sign-in does not turn it back on (`_link_user` keeps a user with `is_active` false out). A local operator sets `is_active` to true to allow a new sign-in.
 
 A started flow that returns `error=access_denied`, or a code exchange whose body is `{"error":"invalid_grant"}`, logs out only the Shellui admin session in that browser (`request.session['shellui_admin_sso']`). It does not turn the user off. A wrong `state` does not log anyone out.
 
 ### Back-channel logout
 
-`POST /admin/sso/backchannel/` is the relying-party receiver. Register it as `backchannel_logout_uri` on the staff admin client. The body is `application/x-www-form-urlencoded` with one field, `logout_token`. The token is an RS256 JWT, checked with the same issuer, audience, and JWKS as the admin `id_token`. A valid token for a subject calls `revoke_admin_sso_access`. Any verified logout for that subject does this, whether or not `reason` is set. Success is HTTP 200 with an empty body. A bad token is HTTP 400 `{"error":"invalid_token"}`. A missing token is HTTP 400 `{"error":"invalid_request"}`.
+`POST /admin/sso/backchannel/` accepts an OIDC logout token. Register it as `backchannel_logout_uri` when you want identity sign-out to end admin sessions. Identity's current logout, from `POST /api/v1/logout`, sends an empty event object. That token deletes the stored admin sessions and leaves `is_active`, `is_staff`, and `is_superuser` unchanged. Any other `reason` does the same, except `staff_revoked`, which also turns the user off. Identity does not send `staff_revoked` yet. Add it when an operator removes staff or disables the account.
 
-Identity already sends this shape from back-channel logout (`sub` is the identity user id, `aud` is this client id, `exp` is about 60 seconds after `iat`, no `nonce`). When an operator removes staff or disables the account, set `reason` to `staff_revoked`. `sid` may be present and is ignored. A repeated `jti` is `invalid_token`.
+The body is `application/x-www-form-urlencoded` with one field, `logout_token`. The token is an RS256 JWT. `kid` is a key in the same JWKS as the admin `id_token`. `iss` is exactly `ADMIN_SSO_ISSUER`. `aud` is this service's admin client id, as a string. `sub` is the identity user id string stored on `AdminSsoLink`. `iat` and `exp` are integers, and `exp - iat` is at most 120 seconds (identity uses about 60). `jti` is unique. There is no `nonce`. `sid` may be present and is ignored. Success is HTTP 200 with an empty body, including when the subject is unknown. A bad token is HTTP 400 `{"error":"invalid_token"}`. A missing or oversized token is HTTP 400 `{"error":"invalid_request"}`. A repeated `jti` is `invalid_token`.
+
+Each Shellui admin sign-in stores its Django session key. Both logout paths delete those keys through the configured session engine, so the db, cached_db, and cache backends all drop the session. The key list itself is a database table. A password sign-in is not in the list, and neither is a Shellui session from before this table existed. Turning `is_active` back on does not restore a deleted session.
 
 ```json
 {
@@ -76,7 +78,7 @@ urlpatterns += admin_urlpatterns(admin.site)
 
 `admin_urlpatterns` puts `admin/sso/` in front of `admin/`, so the admin catch-all does not hide it.
 
-Run `migrate` to create the `shellui_admin_sso_adminssolink` table. A service with its own `admin/login.html` includes `shellui_admin_sso/connect.html` itself, with `{% load shellui_admin_sso %}{% shellui_admin_sso_url next as sso_url %}`.
+Run `migrate` to create `shellui_admin_sso_adminssolink` and `shellui_admin_sso_adminssosession`. A service with its own `admin/login.html` includes `shellui_admin_sso/connect.html` itself, with `{% load shellui_admin_sso %}{% shellui_admin_sso_url next as sso_url %}`.
 
 ## Environment
 
