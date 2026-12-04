@@ -25,6 +25,10 @@ See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog
 
 ## [Unreleased]
 
+### 🐛 Bug Fixes
+
+- `decode_identity_rs256_jwt` accepts an Identity user access token that omits `scope`. When `scope` is present it must be a non-empty string. The subject is `sub`, or `user_id` when `sub` is absent (a non-empty string or a positive integer, stored as a string on `sub`). When both are present they must match. When both are missing the token is rejected. The signature, `iss`, `aud`, `exp`, `iat`, and `jti` stay required.
+
 ### 🔒 Security
 
 - Admin SSO logs out the Shellui admin session in the browser when identity returns `access_denied` or the code exchange returns `invalid_grant`. `POST /admin/sso/backchannel/` deletes the recorded admin sessions for every verified logout token and leaves the user row unchanged, unless `events["http://schemas.openid.net/event/backchannel-logout"].reason` is `staff_revoked`. That reason also sets `is_active`, `is_staff`, and `is_superuser` to false. Turning the row back on does not revive a deleted session. The session keys are stored at Shellui sign-in, including when another user was already signed in. The previous user's row for that browser is removed, so it does not stay on the new session. Keys are deleted through the db, cached_db, or cache session backend.

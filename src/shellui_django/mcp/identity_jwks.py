@@ -193,6 +193,39 @@ def resolve_verification_key(token: str, jwks_document: dict[str, Any]):
     raise IdentityJwksError('No matching JWKS key for revocation assertion.')
 
 
+def _subject_claim(value: Any) -> str | None:
+    """Non-empty string, or a positive int as a string. None when missing or blank."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        return text or None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise IdentityJwksError('Invalid Identity JWT.')
+    return str(value)
+
+
+def _access_subject(claims: dict[str, Any]) -> str:
+    """``sub``, or ``user_id`` when ``sub`` is absent. Both present and different is refused."""
+    sub = _subject_claim(claims.get('sub'))
+    user_id = _subject_claim(claims.get('user_id'))
+    if sub and user_id and sub != user_id:
+        raise IdentityJwksError('Invalid Identity JWT.')
+    subject = sub or user_id
+    if not subject:
+        raise IdentityJwksError('Invalid Identity JWT.')
+    return subject
+
+
+def _optional_scope(claims: dict[str, Any]) -> None:
+    """``scope`` may be omitted. A present value must be a non-empty string."""
+    if 'scope' not in claims:
+        return
+    scope = claims.get('scope')
+    if not isinstance(scope, str) or not scope.strip():
+        raise IdentityJwksError('Invalid Identity JWT.')
+
+
 def decode_identity_rs256_jwt(
     token: str,
     *,
@@ -205,16 +238,21 @@ def decode_identity_rs256_jwt(
 ) -> dict[str, Any]:
     """Verify an Identity-issued RS256 JWT against JWKS.
 
-    Always requires ``exp``, ``iat``, ``sub``, ``scope``, and ``jti``. Names in
-    ``require_claims`` add further required claims (union, never a substitute).
-    Timestamp claims are normalized to strict non-negative integers after decode.
+    Requires ``exp``, ``iat``, and ``jti``, plus the signature (JWKS ``kid``),
+    ``iss``, and ``aud``. Names in ``require_claims`` add further required
+    claims (union, never a substitute). ``scope`` may be omitted. When it is
+    present it must be a non-empty string. The subject is ``sub``, or
+    ``user_id`` when ``sub`` is absent: a non-empty string, or a positive
+    integer read as a string. Both present and different is rejected. Both
+    missing is rejected. The returned ``sub`` is that subject. Timestamp
+    claims are normalized to strict non-negative integers after decode.
     """
     header = jwt.get_unverified_header(token)
     if header.get('alg') != 'RS256':
         raise IdentityJwksError('Identity JWT must use RS256.')
     document = get_jwks_document(jwks_url=jwks_url, jwks=jwks, timeout=timeout)
     key = resolve_verification_key(token, document)
-    mandatory = {'exp', 'iat', 'sub', 'scope', 'jti'}
+    mandatory = {'exp', 'iat', 'jti'}
     merged = sorted(mandatory.union(require_claims))
     try:
         claims = jwt.decode(
@@ -233,4 +271,6 @@ def decode_identity_rs256_jwt(
         claims['exp'] = jwt_unix_timestamp_claim_strict(claims['exp'], field='exp')
     except KeyError as exc:
         raise IdentityJwksError('Invalid Identity JWT.') from exc
+    _optional_scope(claims)
+    claims['sub'] = _access_subject(claims)
     return claims

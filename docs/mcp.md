@@ -270,7 +270,7 @@ Raises `DownstreamTokenRequestError` on failure (check `.status`, default 401).
 
 `McpServer.handle` reads `Authorization: Bearer` and verifies it before any tool runs:
 
-1. RS256 via `decode_identity_rs256_jwt`, using `identity_issuer` and `identity_jwks` or `identity_jwks_url`. The decoder always requires `exp`, `iat`, `sub`, `scope`, and `jti`, and `handle` also requires `agent_id`. Pass extra claim names only in `require_claims` when calling the decoder yourself; they are unioned with that core set. Decoded `iat` and `exp` are normalized to non-negative integers (strict types after verify; digit strings from legacy issuers are accepted).
+1. RS256 via `decode_identity_rs256_jwt`, using `identity_issuer` and `identity_jwks` or `identity_jwks_url`. The decoder always requires `exp`, `iat`, and `jti`, and `handle` also requires `agent_id`. Pass extra claim names only in `require_claims` when calling the decoder yourself; they are unioned with that core set. `scope` may be omitted. When `scope` is present it must be a non-empty string. The subject is `sub`, or `user_id` when `sub` is absent (a non-empty string, or a positive integer read as a string). When both are present they must match. When both are missing the token is rejected. The decoded `sub` is that subject. Decoded `iat` and `exp` are normalized to non-negative integers (strict types after verify; digit strings from legacy issuers are accepted).
 2. Audience per [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html): `mcp_audience` must match token `aud` and `access_token_audience_matches`. Use `mcp_resource_from_origin` to build the expected value.
 3. A missing or invalid token returns 401. Callers may still pass `agent_claims`; those values are not used for authorization.
 
