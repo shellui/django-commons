@@ -205,8 +205,12 @@ def _subject_claim(value: Any) -> str | None:
     return str(value)
 
 
-def _access_subject(claims: dict[str, Any]) -> str:
-    """``sub``, or ``user_id`` when ``sub`` is absent. Both present and different is refused."""
+def identity_access_subject(claims: dict[str, Any]) -> str:
+    """``sub``, or ``user_id`` when ``sub`` is absent. Both present and different is refused.
+
+    Does not change ``claims``. The result is not unique across Identity regions:
+    pair it with ``iss``.
+    """
     sub = _subject_claim(claims.get('sub'))
     user_id = _subject_claim(claims.get('user_id'))
     if sub and user_id and sub != user_id:
@@ -223,6 +227,14 @@ def _optional_scope(claims: dict[str, Any]) -> None:
         return
     scope = claims.get('scope')
     if not isinstance(scope, str) or not scope.strip():
+        raise IdentityJwksError('Invalid Identity JWT.')
+
+
+def _reject_non_access_token_shapes(claims: dict[str, Any]) -> None:
+    """Refresh tokens carry ``token_type`` other than ``access``. id_tokens carry ``nonce``."""
+    if 'token_type' in claims and claims.get('token_type') != 'access':
+        raise IdentityJwksError('Invalid Identity JWT.')
+    if 'nonce' in claims:
         raise IdentityJwksError('Invalid Identity JWT.')
 
 
@@ -244,8 +256,11 @@ def decode_identity_rs256_jwt(
     present it must be a non-empty string. The subject is ``sub``, or
     ``user_id`` when ``sub`` is absent: a non-empty string, or a positive
     integer read as a string. Both present and different is rejected. Both
-    missing is rejected. The returned ``sub`` is that subject. Timestamp
-    claims are normalized to strict non-negative integers after decode.
+    missing is rejected. ``sub`` is left as the token sent it. Read the
+    resolved subject from ``identity_access_subject``. That value is not unique
+    across Identity regions, so pair it with ``iss``. A present ``token_type``
+    must be ``access``. A ``nonce`` claim is rejected. Timestamp claims are
+    normalized to strict non-negative integers after decode.
     """
     header = jwt.get_unverified_header(token)
     if header.get('alg') != 'RS256':
@@ -272,5 +287,6 @@ def decode_identity_rs256_jwt(
     except KeyError as exc:
         raise IdentityJwksError('Invalid Identity JWT.') from exc
     _optional_scope(claims)
-    claims['sub'] = _access_subject(claims)
+    _reject_non_access_token_shapes(claims)
+    identity_access_subject(claims)
     return claims

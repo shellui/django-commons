@@ -8,7 +8,11 @@ import uuid
 
 import jwt
 
-from shellui_django.mcp.identity_jwks import IdentityJwksError, decode_identity_rs256_jwt
+from shellui_django.mcp.identity_jwks import (
+    IdentityJwksError,
+    decode_identity_rs256_jwt,
+    identity_access_subject,
+)
 from shellui_django.mcp.tests.rs256_helpers import generate_test_rsa_jwks
 
 TEST_ISSUER = 'https://identity.example.com'
@@ -142,6 +146,7 @@ class IdentityJwksDecodeTests(unittest.TestCase):
         )
         self.assertEqual(out['sub'], 'user-1')
         self.assertEqual(out['user_id'], 'user-1')
+        self.assertEqual(identity_access_subject(out), 'user-1')
         self.assertNotIn('scope', out)
 
     def test_eu_user_access_token_uses_user_id_without_sub_or_scope(self):
@@ -157,8 +162,9 @@ class IdentityJwksDecodeTests(unittest.TestCase):
             issuer=issuer,
             jwks=self.jwks,
         )
-        self.assertEqual(out['sub'], '42')
+        self.assertNotIn('sub', out)
         self.assertEqual(out['user_id'], 42)
+        self.assertEqual(identity_access_subject(out), '42')
         self.assertNotIn('scope', out)
 
     def test_sub_and_user_id_mismatch_is_rejected(self):
@@ -175,6 +181,31 @@ class IdentityJwksDecodeTests(unittest.TestCase):
         claims = self._user_access_claims(sub=None, user_id=None)
         self.assertNotIn('sub', claims)
         self.assertNotIn('user_id', claims)
+        with self.assertRaises(IdentityJwksError):
+            decode_identity_rs256_jwt(
+                self._encode(claims),
+                audience=TEST_AUD,
+                issuer=TEST_ISSUER,
+                jwks=self.jwks,
+            )
+
+    def test_refresh_token_shape_is_rejected(self):
+        claims = self._user_access_claims(sub=None, token_type='refresh', user_id='user-1')
+        self.assertNotIn('sub', claims)
+        self.assertNotIn('scope', claims)
+        self.assertEqual(claims['token_type'], 'refresh')
+        with self.assertRaises(IdentityJwksError):
+            decode_identity_rs256_jwt(
+                self._encode(claims),
+                audience=TEST_AUD,
+                issuer=TEST_ISSUER,
+                jwks=self.jwks,
+            )
+
+    def test_id_token_shape_with_nonce_is_rejected(self):
+        claims = self._user_access_claims(token_type=None, nonce='nonce-1')
+        self.assertNotIn('token_type', claims)
+        self.assertEqual(claims['nonce'], 'nonce-1')
         with self.assertRaises(IdentityJwksError):
             decode_identity_rs256_jwt(
                 self._encode(claims),

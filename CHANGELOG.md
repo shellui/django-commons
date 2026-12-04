@@ -27,7 +27,7 @@ See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog
 
 ### 🐛 Bug Fixes
 
-- `decode_identity_rs256_jwt` accepts an Identity user access token that omits `scope`. When `scope` is present it must be a non-empty string. The subject is `sub`, or `user_id` when `sub` is absent (a non-empty string or a positive integer, stored as a string on `sub`). When both are present they must match. When both are missing the token is rejected. The signature, `iss`, `aud`, `exp`, `iat`, and `jti` stay required.
+- `decode_identity_rs256_jwt` accepts an Identity user access token that omits `scope`. When `scope` is present it must be a non-empty string. The subject is `sub`, or `user_id` when `sub` is absent (a non-empty string or a positive integer). When both are present they must match. When both are missing the token is rejected. The decoder does not copy that subject onto `sub`. `identity_access_subject` returns it. It is not unique across Identity regions, so pair it with `iss`. A present `token_type` must be `access`. A `nonce` claim is rejected. The revocation list verifier still requires the token's own `sub` to be `identity`, so `user_id` `identity` does not pass. The signature, `iss`, `aud`, `exp`, `iat`, and `jti` stay required.
 
 ### 🔒 Security
 

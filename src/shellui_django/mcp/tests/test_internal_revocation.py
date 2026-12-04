@@ -155,6 +155,40 @@ class RevocationListJwksVerificationTests(unittest.TestCase):
             )
         self.assertIn('RS256', str(ctx.exception))
 
+    def test_user_id_identity_without_sub_is_refused(self):
+        now = int(time.time())
+        token = jwt.encode(
+            {
+                'iss': TEST_ISSUER,
+                'aud': REVOCATION_AUDIENCE,
+                'user_id': 'identity',
+                'scope': REVOCATION_LIST_SCOPE,
+                'revoked_agent_ids': [],
+                'agents': [],
+                'cache_seconds': REVOCATION_CACHE_SECONDS,
+                'iat': now,
+                'exp': now + REVOCATION_CACHE_SECONDS,
+                'jti': uuid.uuid4().hex,
+            },
+            self.private_pem,
+            algorithm='RS256',
+            headers={'kid': self.kid},
+        )
+        token = token.decode('utf-8') if isinstance(token, bytes) else token
+        payload = {
+            'revoked_agent_ids': [],
+            'agents': [],
+            'cache_seconds': REVOCATION_CACHE_SECONDS,
+            'revocation_assertion': token,
+        }
+        with self.assertRaises(InternalAssertionError) as ctx:
+            verify_mcp_revocation_list_response(
+                payload,
+                expected_issuer=TEST_ISSUER,
+                jwks=self.jwks,
+            )
+        self.assertIn('subject', str(ctx.exception).lower())
+
     def test_optional_policy_and_grant_versions_in_body_and_return(self):
         agents = [{'agent_id': 'a', 'company_id': 1}]
         assertion = sign_test_revocation_list_assertion(
