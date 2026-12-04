@@ -37,7 +37,7 @@ A started flow that returns `error=access_denied`, or a code exchange whose body
 
 The body is `application/x-www-form-urlencoded` with one field, `logout_token`. The token is an RS256 JWT. `kid` is a key in the same JWKS as the admin `id_token`. `iss` is exactly `ADMIN_SSO_ISSUER`. `aud` is this service's admin client id, as a string. `sub` is the identity user id string stored on `AdminSsoLink`. `iat` and `exp` are integers, and `exp - iat` is at most 120 seconds (identity uses about 60). `jti` is unique. There is no `nonce`. `sid` may be present and is ignored. Success is HTTP 200 with an empty body, including when the subject is unknown. A bad token is HTTP 400 `{"error":"invalid_token"}`. A missing or oversized token is HTTP 400 `{"error":"invalid_request"}`. A repeated `jti` is `invalid_token`.
 
-Each Shellui admin sign-in stores its Django session key. Both logout paths delete those keys through the configured session engine, so the db, cached_db, and cache backends all drop the session. The key list itself is a database table. A password sign-in is not in the list, and neither is a Shellui session from before this table existed. Turning `is_active` back on does not restore a deleted session.
+Each Shellui admin sign-in stores its Django session key. If another user was already signed in, the new key is saved before it is stored, and the previous user's row for that browser is removed. Both logout paths delete those keys through the configured session engine, so the db, cached_db, and cache backends all drop the session. The key list itself is a database table. A password sign-in is not in the list, and neither is a Shellui session from before this table existed. Turning `is_active` back on does not restore a deleted session.
 
 ```json
 {

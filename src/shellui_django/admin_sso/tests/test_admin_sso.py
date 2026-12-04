@@ -386,6 +386,52 @@ class AdminSsoFlowTests(TestCase):
                 if label == 'db':
                     assert not Session.objects.filter(session_key=revoked).exists()
 
+    def test_sign_in_over_another_user_is_recorded(self):
+        local = get_user_model().objects.create_superuser('local-admin', 'local@example.com', 'pw-for-test-only')
+        self.client.force_login(local)
+        self._start()
+        self._finish(is_superuser=True)
+        session_key = self._cookie()
+        link = AdminSsoLink.objects.get(issuer=ISSUER, subject='42')
+        assert link.sessions.filter(session_key=session_key).exists()
+        token = self._logout_token(event={}, jti='ordinary-switch')
+        assert self.client.post('/admin/sso/backchannel/', {'logout_token': token}).status_code == 200
+        link.user.refresh_from_db()
+        assert (link.user.is_active, link.user.is_staff, link.user.is_superuser) == (True, True, True)
+        self._assert_cookie_anonymous(session_key)
+
+    def test_second_shellui_sign_in_replaces_the_recorded_session(self):
+        self._start()
+        self._finish(is_superuser=True)
+        self._start()
+        self._finish(sub='77', email='other@example.com', is_superuser=True)
+        session_key = self._cookie()
+        previous = AdminSsoLink.objects.get(issuer=ISSUER, subject='42')
+        link = AdminSsoLink.objects.get(issuer=ISSUER, subject='77')
+        assert link.sessions.filter(session_key=session_key).exists()
+        assert not previous.sessions.filter(session_key=session_key).exists()
+        token = self._logout_token(event={}, sub='77', jti='ordinary-77')
+        assert self.client.post('/admin/sso/backchannel/', {'logout_token': token}).status_code == 200
+        link.user.refresh_from_db()
+        assert link.user.is_active is True
+        self._assert_cookie_anonymous(session_key)
+
+        self._start()
+        self._finish(is_superuser=True)
+        self._start()
+        self._finish(sub='77', email='other@example.com', is_superuser=True)
+        revoked = self._cookie()
+        assert not previous.sessions.filter(session_key=revoked).exists()
+        token = self._logout_token(sub='77', jti='revoked-77')
+        assert self.client.post('/admin/sso/backchannel/', {'logout_token': token}).status_code == 200
+        link.user.refresh_from_db()
+        assert (link.user.is_active, link.user.is_staff, link.user.is_superuser) == (False, False, False)
+        link.user.is_active = True
+        link.user.is_staff = True
+        link.user.is_superuser = True
+        link.user.save(update_fields=['is_active', 'is_staff', 'is_superuser'])
+        self._assert_cookie_anonymous(revoked)
+
     def test_long_lived_logout_token_is_refused(self):
         self._start()
         self._finish(is_superuser=True)

@@ -122,10 +122,20 @@ def callback(request):
             revoke_admin_sso_access(config['issuer'], exc.subject)
         messages.error(request, str(exc))
         return HttpResponseRedirect(reverse('admin:login'))
+    replaced_key = request.session.session_key
     login(request, user, backend=_backend())
     request.session.set_expiry(_session_age())
     request.session['shellui_admin_sso'] = {'iss': config['issuer'], 'sub': claims['sub'], 'amr': claims['amr']}
-    _remember_admin_session(config['issuer'], claims['sub'], request.session.session_key)
+    # login() flushes the session when another user was signed in, which clears the key.
+    # The middleware would create the new key only after this view returns.
+    if not request.session.session_key:
+        request.session.save()
+    _remember_admin_session(
+        config['issuer'],
+        claims['sub'],
+        request.session.session_key,
+        replaced_key=replaced_key,
+    )
     return HttpResponseRedirect(pending.get('next') or reverse('admin:index'))
 
 
@@ -309,12 +319,21 @@ def verify_backchannel_logout(token: str, *, config: dict) -> tuple[str, str]:
     return subject, reason
 
 
-def _remember_admin_session(issuer: str, subject: str, session_key: str | None) -> None:
+def _remember_admin_session(
+    issuer: str,
+    subject: str,
+    session_key: str | None,
+    *,
+    replaced_key: str | None = None,
+) -> None:
+    if replaced_key and replaced_key != session_key:
+        AdminSsoSession.objects.filter(session_key=replaced_key).delete()
     if not session_key:
         return
     link = AdminSsoLink.objects.filter(issuer=issuer, subject=subject).only('id').first()
     if link is None:
         return
+    AdminSsoSession.objects.filter(session_key=session_key).exclude(link=link).delete()
     AdminSsoSession.objects.get_or_create(link=link, session_key=session_key)
 
 
