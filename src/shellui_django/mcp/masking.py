@@ -6,11 +6,23 @@ import re
 from typing import Any
 
 _SECRET_KEY_RE = re.compile(
-    r'(password|secret|token|authorization|api[_-]?key|private[_-]?key|credential|magic[_-]?link)',
+    r'(password|passwd|secret|token|authorization|api[_-]?key|private[_-]?key|credential|magic[_-]?link|session|cookie)',
     re.I,
 )
+# Whole words, including camelCase (otpCode, userOtp). A short name inside another word stays, and auth_url stays visible.
+_CAMEL_BOUNDARY = re.compile(r'(?<=[a-z0-9])(?=[A-Z])')
+_WORD = re.compile(r'[a-z0-9]+')
+_SECRET_WORDS = frozenset({'otp', 'totp', 'pin', 'cvv', 'pwd', 'passcode', 'pincode'})
 _EMAIL_RE = re.compile(r'[^@]+@[^@]+\.[^@]+')
 _REDACTED = '[redacted]'
+
+
+def _key_has_secret_word(key: str) -> bool:
+    spaced = _CAMEL_BOUNDARY.sub(' ', key)
+    for word in _WORD.findall(spaced.lower()):
+        if word in _SECRET_WORDS or (word.startswith('cvv') and word[3:].isdigit()):
+            return True
+    return False
 
 
 def _node_for_key(markers: dict[str, Any], key: str) -> dict[str, Any]:
@@ -30,7 +42,7 @@ def _should_redact_key(
         return True
     if node.get('secret'):
         return True
-    if _SECRET_KEY_RE.search(str(key)):
+    if _SECRET_KEY_RE.search(str(key)) or _key_has_secret_word(str(key)):
         return True
     if not read_sensitive and node.get('sensitive'):
         return True

@@ -55,10 +55,12 @@ class _SanitizingSpanProcessor:
         try:
             original = dict(current)
             sanitized = sanitize_attributes(original)
-            if sanitized != original:
-                span._attributes = sanitized
         except Exception:
             logger.exception('shellui telemetry: failed to sanitize span attributes')
+            span._attributes = {}
+            return
+        if sanitized != original:
+            span._attributes = sanitized
 
     def on_end(self, span: Any) -> None:
         return None

@@ -22,8 +22,10 @@ def test_sql_dollar_quotes_comments_and_identifiers():
 
 def test_query_and_url_redaction():
     assert redact_query('token=abc&page=2') == 'token=REDACTED&page=2'
-    url = redact_url('https://user:pw@identity.internal/v1/me?access_token=abc&page=2')
+    url = redact_url('https://user:pw@identity.internal/v1/me?access_token=abc&page=2#access_token=fragment')
     assert 'abc' not in url
+    assert 'fragment' not in url
+    assert url.count('access_token=REDACTED') == 2
     assert 'user:pw' not in url
     assert 'REDACTED:REDACTED@identity.internal' in url
     assert 'page=2' in url

@@ -75,6 +75,7 @@ testpaths = [
     "src/shellui_django/mcp/tests",
     "src/shellui_django/telemetry/tests",
     "src/shellui_django/ui/tests",
+    "tests",
 ]
 
 [build-system]

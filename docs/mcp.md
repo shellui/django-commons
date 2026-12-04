@@ -82,11 +82,13 @@ Behavior:
 
 - **`tools/list`**: Merges local tools with each allowed downstream catalog. Allowed means the service id is in both JWT `scope` and the agent's `services_allowed` list. Downstream list failures omit that service only.
 - **Tool names**: Downstream tools keep their name when unique. Collisions become `{service_id}__{name}` (then `{service_id}__{name}__gateway` if still colliding).
-- **`tools/call`**: Routes using a short-lived cache keyed by exported tool name. Rejects the call when a tenant field in the arguments does not match the verified `company_id`. Otherwise forwards JSON-RPC to the configured URL with a minted downstream token. Does not re-run approvals or execute writes on behalf of downstream services.
+- **`tools/call`**: Routes using a short-lived cache keyed by exported tool name. Rejects the call when a tenant field in the arguments does not match the verified `company_id`. Otherwise forwards JSON-RPC to the configured URL with a minted downstream token. Does not re-run approvals or execute writes on behalf of downstream services. Downstream `tools/list` and `tools/call` do not follow redirects. A 3xx response is a transport failure.
 - **`initialize`**: Returns `instructions` listing connected services for the agent.
 - **Logging**: Logs service id, tool name, HTTP status, and exception types only. Never logs bearer tokens or tool arguments.
 
-Helpers exported for host wiring and tests: `McpGatewayConfig`, `AggregatingMcpServer`, `merge_tool_catalog`, `gateway_instructions`, `public_mcp_tools`, `scope_service_ids`, `service_allowed`.
+Helpers exported for host wiring and tests: `McpGatewayConfig`, `AggregatingMcpServer`, `merge_tool_catalog`, `gateway_instructions`, `public_mcp_tools`, `scope_service_ids`, `service_allowed`, `post_downstream`.
+
+`post_downstream` is exported from `shellui_django.mcp`. `post_downstream(url, payload, bearer_token, timeout, headers=None)` is the POST used by `tools/list` and `tools/call`. It sends `Authorization: Bearer <token>` and does not follow redirects. A 3xx status raises `requests.RequestException` (the same class as a timeout). Extra `headers` are merged in. `Authorization`, `Cookie`, `Set-Cookie`, and `Proxy-Authorization` in that mapping are dropped. ai-service `PrefixingMcpServer` should call this instead of `requests.post` for its downstream `tools/list` and `tools/call`.
 
 ### Routing and path parameters
 
@@ -168,7 +170,7 @@ On JSON schema properties in request or response bodies:
 | `x-mcp-sensitive: true` | Redacted unless the agent token has `mcp_read: sensitive`. |
 | `x-mcp-destination: true` | The value says where the call sends data (an address, URL, host, domain or origin). The gateway shows it first, in full, in the approval prompt. |
 
-Keys ending in `_hint` are always redacted. Names matching `(password|secret|token|authorization|api_key|...)` are redacted. Email-like strings are redacted when `mcp_read` is not `sensitive`.
+Keys ending in `_hint` are always redacted. Names matching `password`, `passwd`, `secret`, `token`, `authorization`, `api_key`, `private_key`, `credential`, `magic_link`, `session`, or `cookie` are redacted. `otp`, `totp`, `pin`, `cvv`, `pwd`, `passcode`, and `pincode` are redacted as whole words, including camelCase (`otpCode`, `userOtp`) and `cvv` plus digits (`cvv2`). `auth_url` stays visible. Prefer `x-mcp-secret` for any other credential. Email-like strings are redacted when `mcp_read` is not `sensitive`.
 
 ### Destination fields
 

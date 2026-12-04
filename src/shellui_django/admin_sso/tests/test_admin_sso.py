@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+import io
 import time
+import urllib.error
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 import jwt
 import pytest
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.models import Session
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError
 from django.test import Client, TestCase, override_settings
 
-from shellui_django.admin_sso import admin_sso_from_env
+from shellui_django.admin_sso import admin_sso_from_env, revoke_admin_sso_access
 from shellui_django.admin_sso.models import AdminSsoLink
-from shellui_django.admin_sso.views import SESSION_KEY, AdminSsoError, verify_admin_id_token
+from shellui_django.admin_sso.views import (
+    BACKCHANNEL_LOGOUT_EVENT,
+    SESSION_KEY,
+    STAFF_REVOKED_REASON,
+    AdminSsoError,
+    verify_admin_id_token,
+)
 from shellui_django.mcp.tests.rs256_helpers import generate_test_rsa_jwks
 
 ISSUER = 'https://id.example.com'
@@ -262,6 +272,193 @@ class AdminSsoFlowTests(TestCase):
         linked = AdminSsoLink.objects.get(subject='42').user
         assert linked.pk != local.pk
         assert linked.username == 'shellui-42'
+
+    def _assert_admin_request_is_anonymous_login(self):
+        page = self.client.get('/admin/', follow=True)
+        assert page.wsgi_request.user.is_anonymous
+        assert b'id="login-form"' in page.content
+
+    def _logout_token(self, *, event=None, pem=PRIVATE_PEM, kid=KID, **overrides):
+        now = int(time.time())
+        if event is None:
+            event = {'reason': STAFF_REVOKED_REASON}
+        claims = {
+            'iss': ISSUER,
+            'sub': '42',
+            'aud': CLIENT_ID,
+            'iat': now,
+            'exp': now + 60,
+            'jti': 'logout-42',
+            'events': {BACKCHANNEL_LOGOUT_EVENT: event},
+        }
+        claims.update(overrides)
+        return jwt.encode(claims, pem, algorithm='RS256', headers={'kid': kid})
+
+    def test_access_denied_logs_out_the_browser_session(self):
+        self._start()
+        self._finish(is_superuser=True)
+        self._start()
+        state = self.client.session[SESSION_KEY]['state']
+        response = self.client.get('/admin/sso/callback/', {'error': 'access_denied', 'state': state})
+        assert response['Location'] == '/admin/login/'
+        user = AdminSsoLink.objects.get(issuer=ISSUER, subject='42').user
+        assert (user.is_active, user.is_staff, user.is_superuser) == (True, True, True)
+        self._assert_admin_request_is_anonymous_login()
+
+    def test_access_denied_with_a_bad_state_keeps_the_session(self):
+        self._start()
+        self._finish(is_superuser=True)
+        self._start()
+        response = self.client.get('/admin/sso/callback/', {'error': 'access_denied', 'state': 'forged'})
+        assert response['Location'] == '/admin/login/'
+        assert self.client.get('/admin/').wsgi_request.user.is_authenticated
+
+    def test_invalid_grant_logs_out_the_browser_session(self):
+        self._start()
+        self._finish(is_superuser=True)
+        self._start()
+        pending = self.client.session[SESSION_KEY]
+        error = urllib.error.HTTPError(
+            f'{ISSUER}/oauth/token',
+            400,
+            'Bad Request',
+            hdrs=None,
+            fp=io.BytesIO(b'{"error":"invalid_grant"}'),
+        )
+        with mock.patch('shellui_django.admin_sso.views._jwks_opener') as opener:
+            opener.return_value.open.side_effect = error
+            response = self.client.get('/admin/sso/callback/', {'code': 'abc', 'state': pending['state']})
+        assert response['Location'] == '/admin/login/'
+        user = AdminSsoLink.objects.get(issuer=ISSUER, subject='42').user
+        assert user.is_active is True
+        self._assert_admin_request_is_anonymous_login()
+
+    def _cookie(self):
+        return self.client.cookies[settings.SESSION_COOKIE_NAME].value
+
+    def _assert_cookie_anonymous(self, session_key):
+        client = Client()
+        client.cookies[settings.SESSION_COOKIE_NAME] = session_key
+        assert client.get('/admin/').wsgi_request.user.is_anonymous
+
+    def test_logout_tokens_end_sessions_on_db_and_cache(self):
+        engines = (
+            ('db', 'django.contrib.sessions.backends.db', {}),
+            (
+                'cache',
+                'django.contrib.sessions.backends.cache',
+                {
+                    'CACHES': {
+                        'default': {
+                            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+                            'LOCATION': 'admin-sso-session-index',
+                        }
+                    }
+                },
+            ),
+        )
+        for label, engine, extra in engines:
+            with self.subTest(engine=label), override_settings(SESSION_ENGINE=engine, **extra):
+                self.client = Client()
+                self._start()
+                self._finish(is_superuser=True)
+                ordinary = self._cookie()
+                token = self._logout_token(event={}, jti=f'ordinary-{label}')
+                assert self.client.post('/admin/sso/backchannel/', {'logout_token': token}).status_code == 200
+                user = AdminSsoLink.objects.get(issuer=ISSUER, subject='42').user
+                assert (user.is_active, user.is_staff, user.is_superuser) == (True, True, True)
+                self._assert_cookie_anonymous(ordinary)
+                if label == 'db':
+                    assert not Session.objects.filter(session_key=ordinary).exists()
+
+                self._start()
+                self._finish(is_superuser=True)
+                revoked = self._cookie()
+                token = self._logout_token(jti=f'revoked-{label}')
+                assert self.client.post('/admin/sso/backchannel/', {'logout_token': token}).status_code == 200
+                user.refresh_from_db()
+                assert (user.is_active, user.is_staff, user.is_superuser) == (False, False, False)
+                user.is_active = True
+                user.is_staff = True
+                user.is_superuser = True
+                user.save(update_fields=['is_active', 'is_staff', 'is_superuser'])
+                self._assert_cookie_anonymous(revoked)
+                if label == 'db':
+                    assert not Session.objects.filter(session_key=revoked).exists()
+
+    def test_sign_in_over_another_user_is_recorded(self):
+        local = get_user_model().objects.create_superuser('local-admin', 'local@example.com', 'pw-for-test-only')
+        self.client.force_login(local)
+        self._start()
+        self._finish(is_superuser=True)
+        session_key = self._cookie()
+        link = AdminSsoLink.objects.get(issuer=ISSUER, subject='42')
+        assert link.sessions.filter(session_key=session_key).exists()
+        token = self._logout_token(event={}, jti='ordinary-switch')
+        assert self.client.post('/admin/sso/backchannel/', {'logout_token': token}).status_code == 200
+        link.user.refresh_from_db()
+        assert (link.user.is_active, link.user.is_staff, link.user.is_superuser) == (True, True, True)
+        self._assert_cookie_anonymous(session_key)
+
+    def test_second_shellui_sign_in_replaces_the_recorded_session(self):
+        self._start()
+        self._finish(is_superuser=True)
+        self._start()
+        self._finish(sub='77', email='other@example.com', is_superuser=True)
+        session_key = self._cookie()
+        previous = AdminSsoLink.objects.get(issuer=ISSUER, subject='42')
+        link = AdminSsoLink.objects.get(issuer=ISSUER, subject='77')
+        assert link.sessions.filter(session_key=session_key).exists()
+        assert not previous.sessions.filter(session_key=session_key).exists()
+        token = self._logout_token(event={}, sub='77', jti='ordinary-77')
+        assert self.client.post('/admin/sso/backchannel/', {'logout_token': token}).status_code == 200
+        link.user.refresh_from_db()
+        assert link.user.is_active is True
+        self._assert_cookie_anonymous(session_key)
+
+        self._start()
+        self._finish(is_superuser=True)
+        self._start()
+        self._finish(sub='77', email='other@example.com', is_superuser=True)
+        revoked = self._cookie()
+        assert not previous.sessions.filter(session_key=revoked).exists()
+        token = self._logout_token(sub='77', jti='revoked-77')
+        assert self.client.post('/admin/sso/backchannel/', {'logout_token': token}).status_code == 200
+        link.user.refresh_from_db()
+        assert (link.user.is_active, link.user.is_staff, link.user.is_superuser) == (False, False, False)
+        link.user.is_active = True
+        link.user.is_staff = True
+        link.user.is_superuser = True
+        link.user.save(update_fields=['is_active', 'is_staff', 'is_superuser'])
+        self._assert_cookie_anonymous(revoked)
+
+    def test_long_lived_logout_token_is_refused(self):
+        self._start()
+        self._finish(is_superuser=True)
+        now = int(time.time())
+        token = self._logout_token(jti='logout-long', iat=now, exp=now + 3600)
+        response = self.client.post('/admin/sso/backchannel/', {'logout_token': token})
+        assert response.status_code == 400
+        assert response.json()['error'] == 'invalid_token'
+        assert AdminSsoLink.objects.get(subject='42').user.is_active is True
+
+    def test_backchannel_logout_rejects_a_bad_signature(self):
+        self._start()
+        self._finish(is_superuser=True)
+        token = self._logout_token(pem=OTHER_PEM, kid=OTHER_KID, jti='logout-other')
+        response = self.client.post('/admin/sso/backchannel/', {'logout_token': token})
+        assert response.status_code == 400
+        assert response.json()['error'] == 'invalid_token'
+        assert AdminSsoLink.objects.get(subject='42').user.is_active is True
+
+    def test_revoke_helper_ends_the_session_without_a_token(self):
+        self._start()
+        self._finish(is_superuser=True)
+        assert revoke_admin_sso_access(ISSUER, '42') is True
+        assert revoke_admin_sso_access(ISSUER, 'missing') is False
+        user = AdminSsoLink.objects.get(issuer=ISSUER, subject='42').user
+        assert (user.is_active, user.is_staff, user.is_superuser) == (False, False, False)
+        self._assert_admin_request_is_anonymous_login()
 
     def test_a_locally_turned_off_user_stays_out(self):
         self._start()

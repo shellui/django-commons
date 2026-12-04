@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from unittest.mock import patch
 
 import jwt
 from django.core.cache import cache
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
+from shellui_django.mcp import post_downstream
 from shellui_django.mcp.gateway import AggregatingMcpServer, McpGatewayConfig, public_mcp_tools
 from shellui_django.mcp.tests.rs256_helpers import generate_test_rsa_jwks, sign_test_agent_access_token
 
@@ -318,11 +321,85 @@ class McpGatewayTests(SimpleTestCase):
         self.assertNotIn('mcp-test-token-leak-check', joined)
         self.assertNotIn('Bearer ', joined)
 
+    def test_redirect_is_not_followed_and_bearer_stays_on_the_first_url(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.server.seen.append((self.path, self.headers.get('Authorization')))
+                if self.server.redirect_to:
+                    self.send_response(302)
+                    self.send_header('Location', self.server.redirect_to)
+                    self.end_headers()
+                    return
+                body = b'{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"should_not_be_fetched"}]}}'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, fmt, *args):
+                return
+
+        def serve(redirect_to=''):
+            httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+            httpd.seen = []
+            httpd.redirect_to = redirect_to
+            Thread(target=httpd.serve_forever, daemon=True).start()
+            host, port = httpd.server_address
+            httpd.url = f'http://{host}:{port}/mcp'
+            return httpd
+
+        second = serve()
+        first = serve(redirect_to=second.url)
+        try:
+            config = McpGatewayConfig(
+                get_service_urls=lambda: {'identity': IDENTITY_MCP, 'storage': first.url},
+                resolve_agent=lambda claims: self._agents.get((str(claims.get('agent_id')), int(claims.get('company_id')))),
+                mint_downstream_token=_mint,
+                local_service_id='identity',
+            )
+            server = self._make_server(LOCAL_SCHEMA, gateway=config)
+            response = server.handle(self._request(_rpc('tools/list')), agent_claims=self.claims_a)
+            self.assertEqual(response.status_code, 200)
+            names = {tool['name'] for tool in json.loads(response.content)['result']['tools']}
+            self.assertNotIn('should_not_be_fetched', names)
+            self.assertEqual(len(first.seen), 1)
+            self.assertEqual(first.seen[0][0], '/mcp')
+            self.assertTrue(first.seen[0][1] and first.seen[0][1].startswith('Bearer '))
+            self.assertEqual(second.seen, [])
+        finally:
+            first.shutdown()
+            second.shutdown()
+            first.server_close()
+            second.server_close()
+
     def test_initialize_lists_connected_services(self):
         response = self._post(_rpc('initialize'), claims=self.claims_a)
         instructions = json.loads(response.content)['result']['instructions']
         self.assertIn('identity', instructions)
         self.assertIn('storage', instructions)
+
+
+class PostDownstreamTests(SimpleTestCase):
+    @patch('shellui_django.mcp.gateway.requests.post')
+    def test_cookie_headers_are_not_forwarded(self, post):
+        from unittest.mock import Mock
+
+        post.return_value = Mock(status_code=200)
+        post_downstream(
+            'https://storage.test/mcp',
+            {'jsonrpc': '2.0'},
+            'tok',
+            1.0,
+            headers={'Cookie': 'sid=abc', 'Set-Cookie': 'a=b', 'X-Request-Id': '1'},
+        )
+        sent = post.call_args.kwargs['headers']
+        names = {key.lower() for key in sent}
+        self.assertNotIn('cookie', names)
+        self.assertNotIn('set-cookie', names)
+        self.assertEqual(sent['Authorization'], 'Bearer tok')
+        self.assertEqual(sent['X-Request-Id'], '1')
+        self.assertFalse(post.call_args.kwargs['allow_redirects'])
 
 
 class GatewayHelperTests(SimpleTestCase):
