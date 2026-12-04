@@ -570,6 +570,7 @@ def verify_mcp_revocation_list_response(
     from shellui_django.mcp.identity_jwks import (
         IdentityJwksError,
         decode_identity_rs256_jwt,
+        identity_access_subject,
         identity_jwks_url_for_issuer,
     )
 
@@ -595,7 +596,12 @@ def verify_mcp_revocation_list_response(
         raise
     if str(claims.get('scope') or '') != REVOCATION_LIST_SCOPE:
         raise InternalAssertionError('Revocation list scope mismatch.')
-    if str(claims.get('sub') or '') != 'identity':
+    try:
+        subject = identity_access_subject(claims)
+    except IdentityJwksError as exc:
+        raise InternalAssertionError('Revocation list issuer subject mismatch.') from exc
+    # ``sub`` must be the reserved issuer subject. ``user_id`` cannot stand in for it.
+    if subject != 'identity' or str(claims.get('sub') or '') != 'identity':
         raise InternalAssertionError('Revocation list issuer subject mismatch.')
     claimed_ids = [str(item) for item in (claims.get('revoked_agent_ids') or [])]
     claimed_cache = _cache_seconds_claim(claims.get('cache_seconds'), field='cache_seconds')

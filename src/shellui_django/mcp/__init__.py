@@ -9,6 +9,7 @@ from shellui_django.mcp.delegation import (
     sign_downstream_token_request,
     verify_downstream_token_request,
 )
+from shellui_django.mcp.gateway import post_downstream
 from shellui_django.mcp.internal import (
     APPROVAL_AUDIENCE,
     APPROVAL_SCOPE,
@@ -26,6 +27,7 @@ from shellui_django.mcp.internal import (
 
 __all__ = [
     'mcp_expose_tool',
+    'post_downstream',
     'DOWNSTREAM_TOKEN_AUDIENCE',
     'DOWNSTREAM_TOKEN_REQUEST_MAX_LIFETIME_SECONDS',
     'DOWNSTREAM_TOKEN_SCOPE',

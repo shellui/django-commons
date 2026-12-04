@@ -21,3 +21,10 @@ class AdminSsoLink(models.Model):
 
     def __str__(self) -> str:
         return f'{self.issuer} {self.subject}'
+
+
+class AdminSsoSession(models.Model):
+    """A Django session from a Shellui admin sign-in, so staff revocation can delete it."""
+
+    link = models.ForeignKey(AdminSsoLink, on_delete=models.CASCADE, related_name='sessions')
+    session_key = models.CharField(max_length=40, unique=True)

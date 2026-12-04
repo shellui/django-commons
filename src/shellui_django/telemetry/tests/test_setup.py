@@ -163,6 +163,34 @@ def test_sampler_env_keeps_orphan_client_spans(monkeypatch):
     assert [span.name for span in span_exporter.get_finished_spans()] == ['SELECT']
 
 
+def test_exported_url_redacts_query_fragment_and_userinfo(monkeypatch):
+    span_exporter, _reader = _enable(monkeypatch)
+    url = 'https://user:pw@id.example/v1?access_token=one&page=2#access_token=two'
+    with trace.get_tracer('shellui.test').start_as_current_span('fetch') as span:
+        span.set_attribute('url.full', url)
+    exported = span_exporter.get_finished_spans()[-1].attributes['url.full']
+    assert exported.count('access_token=REDACTED') == 2
+    assert 'page=2' in exported
+    assert 'user:pw' not in exported
+    assert 'one' not in exported
+    assert 'two' not in exported
+
+
+def test_sanitizer_error_drops_exported_attributes(monkeypatch):
+    span_exporter, _reader = _enable(monkeypatch)
+
+    def boom(_attributes):
+        raise RuntimeError('sanitize failed')
+
+    monkeypatch.setattr('shellui_django.telemetry._setup.sanitize_attributes', boom)
+    with trace.get_tracer('shellui.test').start_as_current_span('fetch') as span:
+        span.set_attribute('db.statement', "SELECT secret FROM users")
+        span.set_attribute('url.full', 'https://id.example/v1?access_token=one')
+    attributes = dict(span_exporter.get_finished_spans()[-1].attributes or {})
+    assert 'db.statement' not in attributes
+    assert 'url.full' not in attributes
+
+
 def test_sql_headers_and_query_are_redacted_on_export(monkeypatch):
     span_exporter, _reader = _enable(monkeypatch)
     tracer = trace.get_tracer('shellui.test')

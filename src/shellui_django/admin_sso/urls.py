@@ -7,6 +7,7 @@ app_name = 'shellui_admin_sso'
 urlpatterns = [
     path('start/', views.start, name='start'),
     path('callback/', views.callback, name='callback'),
+    path('backchannel/', views.backchannel, name='backchannel'),
 ]
 
 
