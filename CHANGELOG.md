@@ -23,6 +23,16 @@ Breaking changes bump the major version (minor while below 1.0.0), so services c
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
+## [Unreleased]
+
+### 🔒 Security
+
+- Admin SSO turns off the linked user when a signature-valid token has `is_staff` and `is_superuser` both false. `revoke_admin_sso_access(issuer, subject)` does the same, so a service can end that admin session from identity logout or an operator action.
+- Exported trace URLs redact sensitive fragment parameters the same way as the query. If sanitizing a span fails, its attributes are dropped.
+- MCP response masking also redacts `passwd`, `otp`, `session`, `cookie`, `pin`, and `cvv`. `auth_url` stays visible.
+- The MCP gateway does not follow redirects on downstream calls. A 3xx response is a transport failure.
+- CI checks the gitleaks archive SHA-256 before extracting it.
+
 ## [0.10.2] - 2026-12-02
 
 ### 🛠 Improvements

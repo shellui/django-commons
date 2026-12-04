@@ -50,6 +50,14 @@ class AdminSsoError(Exception):
     pass
 
 
+class AdminSsoNotStaff(AdminSsoError):
+    """A signature-valid token whose staff and superuser claims are both false."""
+
+    def __init__(self, subject: str):
+        super().__init__('This Shellui account is not staff.')
+        self.subject = subject
+
+
 @never_cache
 @require_GET
 def start(request):
@@ -92,6 +100,8 @@ def callback(request):
         claims = _verified_claims(request, config, pending)
         user = _admin_user(config['issuer'], claims)
     except AdminSsoError as exc:
+        if isinstance(exc, AdminSsoNotStaff):
+            revoke_admin_sso_access(config['issuer'], exc.subject)
         messages.error(request, str(exc))
         return HttpResponseRedirect(reverse('admin:login'))
     login(request, user, backend=_backend())
@@ -177,8 +187,34 @@ def verify_admin_id_token(token: str, *, config: dict, nonce: str, now: int | No
     if not isinstance(claims.get('sub'), str) or not claims['sub']:
         raise refused
     if claims.get('is_staff') is not True and claims.get('is_superuser') is not True:
-        raise AdminSsoError('This Shellui account is not staff.')
+        raise AdminSsoNotStaff(claims['sub'])
     return claims
+
+
+def revoke_admin_sso_access(issuer: str, subject: str) -> bool:
+    """Turn off the admin user linked to this Shellui account.
+
+    A service calls this from identity logout or an operator action. The next
+    request on an existing admin session is anonymous. Returns False when no
+    link exists.
+    """
+    if not isinstance(issuer, str) or not isinstance(subject, str) or not issuer or not subject:
+        return False
+    with transaction.atomic():
+        link = (
+            AdminSsoLink.objects.select_for_update()
+            .select_related('user')
+            .filter(issuer=issuer, subject=subject)
+            .first()
+        )
+        if link is None:
+            return False
+        user = link.user
+        user.is_active = False
+        user.is_staff = False
+        user.is_superuser = False
+        user.save(update_fields=['is_active', 'is_staff', 'is_superuser'])
+    return True
 
 
 def _admin_user(issuer: str, claims: dict):

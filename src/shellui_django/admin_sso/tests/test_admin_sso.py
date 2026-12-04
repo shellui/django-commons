@@ -13,7 +13,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError
 from django.test import Client, TestCase, override_settings
 
-from shellui_django.admin_sso import admin_sso_from_env
+from shellui_django.admin_sso import admin_sso_from_env, revoke_admin_sso_access
 from shellui_django.admin_sso.models import AdminSsoLink
 from shellui_django.admin_sso.views import SESSION_KEY, AdminSsoError, verify_admin_id_token
 from shellui_django.mcp.tests.rs256_helpers import generate_test_rsa_jwks
@@ -262,6 +262,32 @@ class AdminSsoFlowTests(TestCase):
         linked = AdminSsoLink.objects.get(subject='42').user
         assert linked.pk != local.pk
         assert linked.username == 'shellui-42'
+
+    def _assert_admin_request_is_anonymous_login(self):
+        page = self.client.get('/admin/', follow=True)
+        assert page.wsgi_request.user.is_anonymous
+        assert b'id="login-form"' in page.content
+
+    def test_removed_staff_ends_the_existing_admin_session(self):
+        self._start()
+        self._finish(is_superuser=True)
+        user = AdminSsoLink.objects.get(issuer=ISSUER, subject='42').user
+        assert (user.is_active, user.is_staff, user.is_superuser) == (True, True, True)
+        self._start()
+        response, _ = self._finish(is_staff=False, is_superuser=False)
+        assert response['Location'] == '/admin/login/'
+        user.refresh_from_db()
+        assert (user.is_active, user.is_staff, user.is_superuser) == (False, False, False)
+        self._assert_admin_request_is_anonymous_login()
+
+    def test_revoke_helper_ends_the_session_without_a_token(self):
+        self._start()
+        self._finish(is_superuser=True)
+        assert revoke_admin_sso_access(ISSUER, '42') is True
+        assert revoke_admin_sso_access(ISSUER, 'missing') is False
+        user = AdminSsoLink.objects.get(issuer=ISSUER, subject='42').user
+        assert (user.is_active, user.is_staff, user.is_superuser) == (False, False, False)
+        self._assert_admin_request_is_anonymous_login()
 
     def test_a_locally_turned_off_user_stays_out(self):
         self._start()

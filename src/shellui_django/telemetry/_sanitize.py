@@ -90,7 +90,7 @@ def redact_query(query: str) -> str:
 
 
 def redact_url(url: str) -> str:
-    """Drop userinfo and redact sensitive query values. The path is kept."""
+    """Drop userinfo and redact sensitive query and fragment values. The path is kept."""
     parts = urlsplit(url)
     netloc = parts.netloc
     if parts.username is not None or parts.password is not None:
@@ -99,7 +99,8 @@ def redact_url(url: str) -> str:
             host = f'{host}:{parts.port}'
         netloc = f'REDACTED:REDACTED@{host}'
     query = redact_query(parts.query) if parts.query else parts.query
-    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+    fragment = redact_query(parts.fragment) if parts.fragment else parts.fragment
+    return urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
 
 
 def _drop_attribute(name: str) -> bool:

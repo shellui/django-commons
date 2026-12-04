@@ -37,6 +37,24 @@ class McpMaskingTests(SimpleTestCase):
         self.assertEqual(out['api_key_hint'], '[redacted]')
         self.assertEqual(out['secret'], '[redacted]')
 
+    def test_redact_mapping_hides_credential_names(self):
+        out = redact_mapping(
+            {'passwd': 'x', 'otp': 'x', 'session': 'x', 'cookie': 'x', 'password': 'x'},
+            read_sensitive=False,
+        )
+        self.assertEqual(
+            out,
+            {'passwd': '[redacted]', 'otp': '[redacted]', 'session': '[redacted]', 'cookie': '[redacted]', 'password': '[redacted]'},
+        )
+        kept = redact_mapping(
+            {'auth_url': 'https://id.example/authorize', 'pin': '1234', 'cvv': '999', 'opinion': 'kept'},
+            read_sensitive=False,
+        )
+        self.assertEqual(kept['auth_url'], 'https://id.example/authorize')
+        self.assertEqual(kept['opinion'], 'kept')
+        self.assertEqual(kept['pin'], '[redacted]')
+        self.assertEqual(kept['cvv'], '[redacted]')
+
     def test_sensitive_visible_in_sensitive_read_mode(self):
         markers = {
             'email': {'secret': False, 'sensitive': True, 'children': {}},

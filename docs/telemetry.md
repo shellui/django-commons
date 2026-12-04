@@ -82,7 +82,7 @@ Database and Redis calls made outside any span are not traced. Idle worker polls
 
 These paths are not traced: a URL whose path ends in `health`, `healthz`, `ready`, `readiness`, `readyz`, `live`, or `livez`, plus `/static/`, `/favicon.ico`, and `/metrics`.
 
-Spans do not keep SQL literals (placeholders such as `%s` and `$1` stay), `db.statement.parameters`, request or response bodies, `Authorization`, cookies, or other credential headers. Query parameters whose names contain `token`, `password`, `secret`, `session`, `api_key`, or similar are replaced with `REDACTED`. Other query parameters stay. psycopg is instrumented with `capture_parameters=False`.
+Spans do not keep SQL literals (placeholders such as `%s` and `$1` stay), `db.statement.parameters`, request or response bodies, `Authorization`, cookies, or other credential headers. Query parameters and URL fragments whose names contain `token`, `password`, `secret`, `session`, `api_key`, or similar are replaced with `REDACTED`. Other query parameters stay. If sanitizing a span fails, its attributes are dropped before export. psycopg is instrumented with `capture_parameters=False`.
 
 ## Logs
 

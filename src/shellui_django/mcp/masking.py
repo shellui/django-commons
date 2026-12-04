@@ -6,9 +6,11 @@ import re
 from typing import Any
 
 _SECRET_KEY_RE = re.compile(
-    r'(password|secret|token|authorization|api[_-]?key|private[_-]?key|credential|magic[_-]?link)',
+    r'(password|passwd|secret|token|authorization|api[_-]?key|private[_-]?key|credential|magic[_-]?link|session|cookie)',
     re.I,
 )
+# Whole words only. A short name inside another word (opinion, hotplate) stays, and auth_url stays visible.
+_SECRET_WORD_RE = re.compile(r'(?:^|[^a-z0-9])(?:otp|pin|cvv)(?:[^a-z0-9]|$)', re.I)
 _EMAIL_RE = re.compile(r'[^@]+@[^@]+\.[^@]+')
 _REDACTED = '[redacted]'
 
@@ -30,7 +32,7 @@ def _should_redact_key(
         return True
     if node.get('secret'):
         return True
-    if _SECRET_KEY_RE.search(str(key)):
+    if _SECRET_KEY_RE.search(str(key)) or _SECRET_WORD_RE.search(str(key)):
         return True
     if not read_sensitive and node.get('sensitive'):
         return True

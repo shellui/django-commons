@@ -41,6 +41,24 @@ def service_allowed(agent_services: list[str] | None, service_id: str) -> bool:
     return service_id in allowed
 
 
+def _post_downstream(url: str, payload: dict[str, Any], bearer_token: str, timeout: float) -> requests.Response:
+    """POST to a downstream MCP URL. A redirect is a transport failure."""
+    response = requests.post(
+        url,
+        json=payload,
+        headers={
+            'Authorization': f'Bearer {bearer_token}',
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+        },
+        timeout=timeout,
+        allow_redirects=False,
+    )
+    if 300 <= response.status_code < 400:
+        raise requests.RequestException(f'HTTP {response.status_code}')
+    return response
+
+
 def public_mcp_tools(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Strip private ``_`` keys from tools/list rows, but keep registry ``_meta``.
 
@@ -158,15 +176,11 @@ class AggregatingMcpServer(McpServer):
             return cached
         payload = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}
         try:
-            response = requests.post(
+            response = _post_downstream(
                 mcp_url,
-                json=payload,
-                headers={
-                    'Authorization': f'Bearer {bearer_token}',
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json',
-                },
-                timeout=self._gateway.downstream_timeout_seconds,
+                payload,
+                bearer_token,
+                self._gateway.downstream_timeout_seconds,
             )
         except (requests.RequestException, OSError) as exc:
             logger.warning('MCP gateway tools/list transport error url=%s err=%s', mcp_url, type(exc).__name__)
@@ -302,16 +316,7 @@ class AggregatingMcpServer(McpServer):
             'params': downstream_params,
         }
         try:
-            response = requests.post(
-                mcp_url,
-                json=rpc,
-                headers={
-                    'Authorization': f'Bearer {token}',
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json',
-                },
-                timeout=self._gateway.downstream_timeout_seconds,
-            )
+            response = _post_downstream(mcp_url, rpc, token, self._gateway.downstream_timeout_seconds)
         except (requests.RequestException, OSError) as exc:
             logger.warning(
                 'MCP gateway tools/call transport error service=%s tool=%s err=%s',

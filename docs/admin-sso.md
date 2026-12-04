@@ -15,13 +15,17 @@ It needs the `[mcp]` extra (PyJWT and cryptography).
    - `auth_time` less than 10 minutes old and at most 60 s in the future;
    - when `aud` is a list, `azp` is the client ID, and a present `azp` is always the client ID;
    - `amr` contains `otp`;
-   - `is_staff` or `is_superuser` is JSON `true`.
-   Any failed check sends the browser back to the sign-in page with a message. Nothing is created.
+   - `is_staff` or `is_superuser` is JSON `true`. A signature-valid token with both false turns off the linked user (`is_active`, `is_staff`, and `is_superuser` become false) and does not sign in. A token that fails an earlier check changes nothing.
+   Any other failed check sends the browser back to the sign-in page with a message. Nothing is created.
 5. The local user is found by the identity issuer and subject (`AdminSsoLink`), never by email alone. A first sign-in creates a user with an unusable password, named after the email when that username is free, otherwise `shellui-<subject>`. An existing local account with the same email is left alone.
 6. Every sign-in sets `is_staff` to true and copies `is_superuser` and `email` from the token. A user turned off on the service (`is_active` false) stays out.
 7. The admin session lasts 8 hours. Set `ADMIN_SSO_SESSION_AGE` in Django settings (seconds) to change it. Password sign-ins keep `SESSION_COOKIE_AGE`.
 
 An identity superuser is a superuser on every service that trusts this identity. Grant identity superuser only to people who should hold it everywhere. Staff who are not superusers get the model permissions granted on the service. Identity groups are not mapped.
+
+## End a session
+
+`revoke_admin_sso_access(issuer, subject)` from `shellui_django.admin_sso` does the same turn-off without a token. Call it from identity logout or an operator action. A missing link returns false. The next request on an existing admin session is anonymous, because Django will not load an inactive user. A later Shellui sign-in still requires `is_active` on this service: turning the row back on is a local action.
 
 ## Set up a service
 
