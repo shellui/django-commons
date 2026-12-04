@@ -23,7 +23,7 @@ Breaking changes bump the major version (minor while below 1.0.0), so services c
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
-## [Unreleased]
+## [0.10.3] - 2026-12-04
 
 ### 🐛 Bug Fixes
 
@@ -36,11 +36,14 @@ See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog
 - Exported trace URLs redact sensitive fragment parameters the same way as the query. If sanitizing a span fails, its attributes are dropped.
 - MCP response masking also redacts `passwd`, `otp`, `totp`, `pwd`, `passcode`, `pincode`, `session`, `cookie`, `pin`, and `cvv` (including `otpCode`, `userOtp`, and `cvv2`). `auth_url` stays visible.
 - The MCP gateway does not follow redirects on downstream calls. A 3xx response is a transport failure. ai-service `PrefixingMcpServer` should call `post_downstream` instead of `requests.post`.
-- CI checks the gitleaks archive SHA-256 before extracting it.
 
 ### 🚨 Changed
 
 - A user turned off by `revoke_admin_sso_access` or a `staff_revoked` logout stays `is_active` false even if identity later makes them staff again. The next Shellui sign-in does not turn the row back on. A local operator sets `is_active` to true, and the person signs in again. Old admin sessions are deleted, so they do not resume.
+
+### 🏗 Chore
+
+- Services that enable admin SSO must run `migrate`. `0002_adminssosession` creates `AdminSsoSession`.
 
 ## [0.10.2] - 2026-12-02
 

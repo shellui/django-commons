@@ -202,6 +202,32 @@ class IdentityJwksDecodeTests(unittest.TestCase):
                 jwks=self.jwks,
             )
 
+    def test_token_type_case_type_and_null_are_rejected(self):
+        for token_type in ('Access', ['access'], None):
+            claims = self._user_access_claims()
+            claims['token_type'] = token_type
+            with self.subTest(token_type=token_type):
+                with self.assertRaises(IdentityJwksError):
+                    decode_identity_rs256_jwt(
+                        self._encode(claims),
+                        audience=TEST_AUD,
+                        issuer=TEST_ISSUER,
+                        jwks=self.jwks,
+                    )
+
+    def test_empty_or_null_nonce_is_rejected(self):
+        for nonce in ('', None):
+            claims = self._user_access_claims()
+            claims['nonce'] = nonce
+            with self.subTest(nonce=nonce):
+                with self.assertRaises(IdentityJwksError):
+                    decode_identity_rs256_jwt(
+                        self._encode(claims),
+                        audience=TEST_AUD,
+                        issuer=TEST_ISSUER,
+                        jwks=self.jwks,
+                    )
+
     def test_id_token_shape_with_nonce_is_rejected(self):
         claims = self._user_access_claims(token_type=None, nonce='nonce-1')
         self.assertNotIn('token_type', claims)
