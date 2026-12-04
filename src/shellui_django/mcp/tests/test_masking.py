@@ -54,6 +54,19 @@ class McpMaskingTests(SimpleTestCase):
         self.assertEqual(kept['opinion'], 'kept')
         self.assertEqual(kept['pin'], '[redacted]')
         self.assertEqual(kept['cvv'], '[redacted]')
+        variants = redact_mapping(
+            {
+                'otpCode': 'x',
+                'userOtp': 'x',
+                'totp': 'x',
+                'pwd': 'x',
+                'passcode': 'x',
+                'pincode': 'x',
+                'cvv2': 'x',
+            },
+            read_sensitive=False,
+        )
+        self.assertEqual(set(variants.values()), {'[redacted]'})
 
     def test_sensitive_visible_in_sensitive_read_mode(self):
         markers = {

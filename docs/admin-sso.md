@@ -15,7 +15,7 @@ It needs the `[mcp]` extra (PyJWT and cryptography).
    - `auth_time` less than 10 minutes old and at most 60 s in the future;
    - when `aud` is a list, `azp` is the client ID, and a present `azp` is always the client ID;
    - `amr` contains `otp`;
-   - `is_staff` or `is_superuser` is JSON `true`. A signature-valid token with both false turns off the linked user (`is_active`, `is_staff`, and `is_superuser` become false) and does not sign in. A token that fails an earlier check changes nothing.
+   - `is_staff` or `is_superuser` is JSON `true`. Identity does not issue a token when both are false: the browser returns with `error=access_denied`, or the code exchange returns `invalid_grant`. Either one, on a flow this browser started, logs out the Shellui admin session in this browser. The local user stays active. A token that fails an earlier check changes nothing. If a token does arrive with both flags false, the linked user is turned off.
    Any other failed check sends the browser back to the sign-in page with a message. Nothing is created.
 5. The local user is found by the identity issuer and subject (`AdminSsoLink`), never by email alone. A first sign-in creates a user with an unusable password, named after the email when that username is free, otherwise `shellui-<subject>`. An existing local account with the same email is left alone.
 6. Every sign-in sets `is_staff` to true and copies `is_superuser` and `email` from the token. A user turned off on the service (`is_active` false) stays out.
@@ -25,7 +25,33 @@ An identity superuser is a superuser on every service that trusts this identity.
 
 ## End a session
 
-`revoke_admin_sso_access(issuer, subject)` from `shellui_django.admin_sso` does the same turn-off without a token. Call it from identity logout or an operator action. A missing link returns false. The next request on an existing admin session is anonymous, because Django will not load an inactive user. A later Shellui sign-in still requires `is_active` on this service: turning the row back on is a local action.
+`revoke_admin_sso_access(issuer, subject)` from `shellui_django.admin_sso` sets `is_active`, `is_staff`, and `is_superuser` to false on the linked user. A missing link returns false. Every existing admin session for that user is anonymous on the next request, because Django will not load an inactive user.
+
+That row stays inactive even if identity later makes the person staff again. The next Shellui sign-in does not turn it back on (`_link_user` keeps a user with `is_active` false out). A local operator sets `is_active` to true to allow sign-in again.
+
+A started flow that returns `error=access_denied`, or a code exchange whose body is `{"error":"invalid_grant"}`, logs out only the Shellui admin session in that browser (`request.session['shellui_admin_sso']`). It does not turn the user off. A wrong `state` does not log anyone out.
+
+### Back-channel logout
+
+`POST /admin/sso/backchannel/` is the relying-party receiver. Register it as `backchannel_logout_uri` on the staff admin client. The body is `application/x-www-form-urlencoded` with one field, `logout_token`. The token is an RS256 JWT, checked with the same issuer, audience, and JWKS as the admin `id_token`. A valid token for a subject calls `revoke_admin_sso_access`. Any verified logout for that subject does this, whether or not `reason` is set. Success is HTTP 200 with an empty body. A bad token is HTTP 400 `{"error":"invalid_token"}`. A missing token is HTTP 400 `{"error":"invalid_request"}`.
+
+Identity already sends this shape from back-channel logout (`sub` is the identity user id, `aud` is this client id, `exp` is about 60 seconds after `iat`, no `nonce`). When an operator removes staff or disables the account, set `reason` to `staff_revoked`. `sid` may be present and is ignored. A repeated `jti` is `invalid_token`.
+
+```json
+{
+  "iss": "https://id.shellui.com",
+  "sub": "42",
+  "aud": "saas-admin",
+  "iat": 1710000000,
+  "exp": 1710000060,
+  "jti": "unique-id",
+  "events": {
+    "http://schemas.openid.net/event/backchannel-logout": {
+      "reason": "staff_revoked"
+    }
+  }
+}
+```
 
 ## Set up a service
 
@@ -71,6 +97,7 @@ Each service is its own client in identity's `OIDC_CLIENTS`, so a token for one 
   "client_id": "saas-admin",
   "client_secret": "replace-me",
   "redirect_uris": ["https://saas.example.com/admin/sso/callback/"],
+  "backchannel_logout_uri": "https://saas.example.com/admin/sso/backchannel/",
   "shellui_staff_admin": true
 }
 ```

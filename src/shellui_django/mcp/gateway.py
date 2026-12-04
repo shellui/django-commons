@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -41,16 +41,31 @@ def service_allowed(agent_services: list[str] | None, service_id: str) -> bool:
     return service_id in allowed
 
 
-def _post_downstream(url: str, payload: dict[str, Any], bearer_token: str, timeout: float) -> requests.Response:
-    """POST to a downstream MCP URL. A redirect is a transport failure."""
+def post_downstream(
+    url: str,
+    payload: dict[str, Any],
+    bearer_token: str,
+    timeout: float,
+    *,
+    headers: Mapping[str, str] | None = None,
+) -> requests.Response:
+    """POST JSON to a downstream MCP URL and do not follow redirects.
+
+    A 3xx status raises ``requests.RequestException``. ``headers`` are added
+    after the JSON headers. ``Authorization`` stays the bearer token.
+    ai-service ``PrefixingMcpServer`` should call this instead of ``requests.post``.
+    """
+    sent = {
+        'Authorization': f'Bearer {bearer_token}',
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+    }
+    if headers:
+        sent.update({key: value for key, value in headers.items() if key.lower() != 'authorization'})
     response = requests.post(
         url,
         json=payload,
-        headers={
-            'Authorization': f'Bearer {bearer_token}',
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-        },
+        headers=sent,
         timeout=timeout,
         allow_redirects=False,
     )
@@ -176,7 +191,7 @@ class AggregatingMcpServer(McpServer):
             return cached
         payload = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}
         try:
-            response = _post_downstream(
+            response = post_downstream(
                 mcp_url,
                 payload,
                 bearer_token,
@@ -316,7 +331,7 @@ class AggregatingMcpServer(McpServer):
             'params': downstream_params,
         }
         try:
-            response = _post_downstream(mcp_url, rpc, token, self._gateway.downstream_timeout_seconds)
+            response = post_downstream(mcp_url, rpc, token, self._gateway.downstream_timeout_seconds)
         except (requests.RequestException, OSError) as exc:
             logger.warning(
                 'MCP gateway tools/call transport error service=%s tool=%s err=%s',

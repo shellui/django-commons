@@ -86,7 +86,9 @@ Behavior:
 - **`initialize`**: Returns `instructions` listing connected services for the agent.
 - **Logging**: Logs service id, tool name, HTTP status, and exception types only. Never logs bearer tokens or tool arguments.
 
-Helpers exported for host wiring and tests: `McpGatewayConfig`, `AggregatingMcpServer`, `merge_tool_catalog`, `gateway_instructions`, `public_mcp_tools`, `scope_service_ids`, `service_allowed`.
+Helpers exported for host wiring and tests: `McpGatewayConfig`, `AggregatingMcpServer`, `merge_tool_catalog`, `gateway_instructions`, `public_mcp_tools`, `scope_service_ids`, `service_allowed`, `post_downstream`.
+
+`post_downstream(url, payload, bearer_token, timeout, headers=None)` is the public POST used by `tools/list` and `tools/call`. It sends `Authorization: Bearer <token>` and does not follow redirects. A 3xx status raises `requests.RequestException` (the same class as a timeout). Extra `headers` are merged in, and cannot replace `Authorization`. ai-service `PrefixingMcpServer` should call this instead of `requests.post` for its downstream `tools/list` and `tools/call`.
 
 ### Routing and path parameters
 
@@ -168,7 +170,7 @@ On JSON schema properties in request or response bodies:
 | `x-mcp-sensitive: true` | Redacted unless the agent token has `mcp_read: sensitive`. |
 | `x-mcp-destination: true` | The value says where the call sends data (an address, URL, host, domain or origin). The gateway shows it first, in full, in the approval prompt. |
 
-Keys ending in `_hint` are always redacted. Names matching `password`, `passwd`, `secret`, `token`, `authorization`, `api_key`, `private_key`, `credential`, `magic_link`, `session`, or `cookie` are redacted. `otp`, `pin`, and `cvv` are redacted when they are a whole word, so `auth_url` stays visible. Prefer `x-mcp-secret` for any other credential. Email-like strings are redacted when `mcp_read` is not `sensitive`.
+Keys ending in `_hint` are always redacted. Names matching `password`, `passwd`, `secret`, `token`, `authorization`, `api_key`, `private_key`, `credential`, `magic_link`, `session`, or `cookie` are redacted. `otp`, `totp`, `pin`, `cvv`, `pwd`, `passcode`, and `pincode` are redacted as whole words, including camelCase (`otpCode`, `userOtp`) and `cvv` plus digits (`cvv2`). `auth_url` stays visible. Prefer `x-mcp-secret` for any other credential. Email-like strings are redacted when `mcp_read` is not `sensitive`.
 
 ### Destination fields
 
