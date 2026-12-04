@@ -270,7 +270,7 @@ Raises `DownstreamTokenRequestError` on failure (check `.status`, default 401).
 
 `McpServer.handle` reads `Authorization: Bearer` and verifies it before any tool runs:
 
-1. RS256 via `decode_identity_rs256_jwt`, using `identity_issuer` and `identity_jwks` or `identity_jwks_url`. The decoder always requires `exp`, `iat`, `sub`, `scope`, and `jti`, and `handle` also requires `agent_id`. Pass extra claim names only in `require_claims` when calling the decoder yourself; they are unioned with that core set. Decoded `iat` and `exp` are normalized to non-negative integers (strict types after verify; digit strings from legacy issuers are accepted).
+1. RS256 via `decode_identity_rs256_jwt`, using `identity_issuer` and `identity_jwks` or `identity_jwks_url`. The decoder always requires `exp`, `iat`, and `jti`, and `handle` also requires `agent_id`. Pass extra claim names only in `require_claims` when calling the decoder yourself; they are unioned with that core set. `scope` may be omitted. When `scope` is present it must be a non-empty string. The subject is `sub`, or `user_id` when `sub` is absent (a non-empty string, or a positive integer read as a string). When both are present they must match. When both are missing the token is rejected. The decoder leaves `sub` as the token sent it. `identity_access_subject` returns the resolved subject and does not write it back. That subject is not unique across Identity regions, so always pair it with `iss`. A present `token_type` must be `access`. A token with a `nonce` claim is rejected. Decoded `iat` and `exp` are normalized to non-negative integers (strict types after verify; digit strings from legacy issuers are accepted).
 2. Audience per [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html): `mcp_audience` must match token `aud` and `access_token_audience_matches`. Use `mcp_resource_from_origin` to build the expected value.
 3. A missing or invalid token returns 401. Callers may still pass `agent_claims`; those values are not used for authorization.
 
@@ -304,7 +304,7 @@ Company-bound rows are signed: compare the JWT `agents` claim to the JSON body, 
 
 Consumers should use `parse_trusted_revocation_poll_response` or `verify_mcp_revocation_list_response`:
 
-- Verifies the embedded assertion with Identity JWKS (audience `shellui-mcp-revocation`, scope `mcp.revocation.list`, subject `identity`).
+- Verifies the embedded assertion with Identity JWKS (audience `shellui-mcp-revocation`, scope `mcp.revocation.list`, subject `identity` on the token's own `sub`). `identity_access_subject` is checked as well, so a `user_id` of `identity` does not pass when `sub` is absent or different.
 - Cross-checks `revoked_agent_ids`, `cache_seconds`, and `agents` between the JSON body and the JWT, and optional version fields when Identity includes them in the assertion.
 - On any error, treat data as untrusted (**fail closed**).
 
