@@ -24,6 +24,7 @@ def admin_sso_from_env(environ: Mapping[str, str] | None = None, *, debug: bool 
     secret = env.get('ADMIN_SSO_CLIENT_SECRET') or ''
     issuer = (env.get('ADMIN_SSO_ISSUER') or DEFAULT_ISSUER).strip().rstrip('/')
     redirect_uri = (env.get('ADMIN_SSO_REDIRECT_URI') or '').strip()
+    token_base_url = (env.get('ADMIN_SSO_TOKEN_BASE_URL') or '').strip().rstrip('/')
     if not client_id:
         return {'enabled': False}
     if not secret.strip():
@@ -31,6 +32,9 @@ def admin_sso_from_env(environ: Mapping[str, str] | None = None, *, debug: bool 
     _check_url(issuer, 'ADMIN_SSO_ISSUER', debug=debug)
     if redirect_uri:
         _check_url(redirect_uri, 'ADMIN_SSO_REDIRECT_URI', debug=debug)
+    if token_base_url:
+        # Server to server only, so an internal name over http is fine.
+        _check_url(token_base_url, 'ADMIN_SSO_TOKEN_BASE_URL', debug=True)
     return {
         'enabled': True,
         'issuer': issuer,
@@ -38,6 +42,7 @@ def admin_sso_from_env(environ: Mapping[str, str] | None = None, *, debug: bool 
         'client_secret': secret,
         'jwks': _parse_jwks(env.get('ADMIN_SSO_JWKS') or ''),
         'redirect_uri': redirect_uri,
+        'token_base_url': token_base_url,
     }
 
 

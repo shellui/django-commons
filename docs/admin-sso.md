@@ -9,7 +9,7 @@ It needs the `[mcp]` extra (PyJWT and cryptography).
 1. `/admin/login/` shows **Connect with Shellui** first, with the official S mark on the left of the button. The password form is folded under **Sign in with a username and password**.
 2. The button opens `/admin/sso/start/`, which sends the browser to `{issuer}/oauth/authorize` with the authorization code flow, S256 PKCE, a random `state` and `nonce`, and `prompt=login`. The verifier, state and nonce stay in the service session.
 3. Identity asks for the email, password and authenticator code of a staff account. Accounts that are not staff, or have no authenticator, get no code.
-4. `/admin/sso/callback/` checks `state`, redeems the code at `{issuer}/oauth/token` with the client secret and the PKCE verifier, and verifies the `id_token`:
+4. `/admin/sso/callback/` checks `state`, redeems the code at `{issuer}/oauth/token` (or `{ADMIN_SSO_TOKEN_BASE_URL}/oauth/token`, see below) with the client secret and the PKCE verifier, and verifies the `id_token`:
    - RS256 signature against the issuer JWKS (`ADMIN_SSO_JWKS` when pinned, otherwise `{issuer}/.well-known/jwks.json`, fetched again once for a `kid` it does not hold yet);
    - `iss`, `aud` (the client ID), `exp`, and the `nonce` of this sign-in;
    - `auth_time` less than 10 minutes old and at most 60 s in the future;
@@ -88,6 +88,7 @@ Run `migrate` to create `shellui_admin_sso_adminssolink` and `shellui_admin_sso_
 | `ADMIN_SSO_CLIENT_SECRET` | empty | Its secret. Required with a client ID |
 | `ADMIN_SSO_ISSUER` | `https://id.shellui.com` | Identity issuer. `https` only, `http` when `DEBUG=true` |
 | `ADMIN_SSO_JWKS` | empty | Pinned JWKS JSON. Empty fetches `{issuer}/.well-known/jwks.json` |
+| `ADMIN_SSO_TOKEN_BASE_URL` | empty. Uses the issuer | Base URL for the code exchange only: the service posts to `{value}/oauth/token`. Use it when the public issuer URL cannot be reached from the service, for example `http://identity:8000` on the same host. `http` is allowed here. The authorize redirect and the `iss` check still use `ADMIN_SSO_ISSUER`. The internal host must be one the identity accepts |
 | `ADMIN_SSO_REDIRECT_URI` | built from the request | The callback URL registered on identity, for example `https://saas.example.com/admin/sso/callback/`. Set it in production, so the callback does not depend on the `Host` header or proxy settings |
 
 ## Register the client on identity
