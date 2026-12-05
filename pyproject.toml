@@ -1,6 +1,6 @@
 [project]
 name = "shellui-django"
-version = "0.10.3"
+version = "0.10.4"
 description = "Shared Django libraries for Shellui services"
 readme = "README.md"
 license = "MIT"
