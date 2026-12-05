@@ -23,6 +23,12 @@ Breaking changes bump the major version (minor while below 1.0.0), so services c
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
+## [0.10.4] - 2026-12-05
+
+### ✨ Feature
+
+- Admin SSO reads `ADMIN_SSO_TOKEN_BASE_URL` (config key `token_base_url`). When set, the code exchange posts to `{value}/oauth/token` instead of `{issuer}/oauth/token`, and `http` is accepted for that value. The authorize redirect and the `iss` check keep the issuer. Use it when a service cannot reach the public identity URL, for example on the same host. Unset, nothing changes.
+
 ## [0.10.3] - 2026-12-04
 
 ### 🐛 Bug Fixes

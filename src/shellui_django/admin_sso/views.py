@@ -168,7 +168,7 @@ def _exchange_code(config: dict, code: str, redirect_uri: str, verifier: str) ->
         }
     ).encode()
     request = urllib.request.Request(
-        f"{config['issuer']}/oauth/token",
+        f"{config.get('token_base_url') or config['issuer']}/oauth/token",
         data=body,
         headers={'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json'},
         method='POST',

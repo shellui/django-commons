@@ -92,6 +92,15 @@ def test_env_refuses_bad_config(env):
         admin_sso_from_env(env)
 
 
+def test_env_token_base_url_allows_an_internal_http_name():
+    env = {'ADMIN_SSO_CLIENT_ID': 'x', 'ADMIN_SSO_CLIENT_SECRET': 's', 'ADMIN_SSO_TOKEN_BASE_URL': 'http://identity:8000/'}
+    config = admin_sso_from_env(env)
+    assert (config['token_base_url'], config['issuer']) == ('http://identity:8000', 'https://id.shellui.com')
+    assert admin_sso_from_env({k: v for k, v in env.items() if k != 'ADMIN_SSO_TOKEN_BASE_URL'})['token_base_url'] == ''
+    with pytest.raises(ImproperlyConfigured):
+        admin_sso_from_env({**env, 'ADMIN_SSO_TOKEN_BASE_URL': 'ftp://identity'})
+
+
 def test_env_allows_http_only_in_debug():
     env = {'ADMIN_SSO_CLIENT_ID': 'x', 'ADMIN_SSO_CLIENT_SECRET': 's', 'ADMIN_SSO_ISSUER': 'http://localhost:8000'}
     assert admin_sso_from_env(env, debug=True)['issuer'] == 'http://localhost:8000'
@@ -533,3 +542,16 @@ def test_exchange_posts_the_code_with_the_verifier():
     body = parse_qs(sent.data.decode())
     assert body['code_verifier'] == ['ver']
     assert body['grant_type'] == ['authorization_code']
+
+
+def test_exchange_posts_to_the_token_base_url_when_set():
+    from shellui_django.admin_sso import views
+
+    response = mock.MagicMock()
+    response.__enter__.return_value.read.return_value = b'{"id_token": "tok"}'
+    opener = mock.MagicMock()
+    opener.open.return_value = response
+    config = {**CONFIG, 'token_base_url': 'http://identity:8000'}
+    with mock.patch.object(views, '_jwks_opener', return_value=opener):
+        views._exchange_code(config, 'abc', 'https://svc/cb', 'ver')
+    assert opener.open.call_args.args[0].full_url == 'http://identity:8000/oauth/token'
